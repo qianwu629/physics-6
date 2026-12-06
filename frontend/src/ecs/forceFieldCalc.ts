@@ -43,10 +43,18 @@ function isFiniteVec(v: Vec3): boolean {
   return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 }
 
+// 该函数在 120Hz 物理步进与 100Hz 矢量刷新中被高频调用；
+// 零方向只告警一次（按向量去重），避免非法输入把控制台刷屏拖垮帧率。
+const warnedZeroDirections = new Set<string>();
+
 function normalize3(v: [number, number, number]): [number, number, number] {
   const len = Math.hypot(v[0], v[1], v[2]);
   if (len < EPS_DIRECTION) {
-    console.warn(`Direction vector too small: [${v.join(',')}], using zero vector`);
+    const key = v.join(',');
+    if (!warnedZeroDirections.has(key)) {
+      warnedZeroDirections.add(key);
+      console.warn(`Direction vector too small: [${key}], using zero vector`);
+    }
     return [0, 0, 0];
   }
   return [v[0] / len, v[1] / len, v[2] / len];

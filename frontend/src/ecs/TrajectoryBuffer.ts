@@ -25,6 +25,27 @@ export class TrajectoryBuffer {
     this.count = Math.min(this.count + 1, MAX_POINTS);
   }
 
+  /**
+   * 直接把有效点写入目标 Float32Array（xyz 交错），返回点数。
+   * 渲染热路径用：避免每采样为每个点分配 Vector3。
+   */
+  writePointsInto(target: Float32Array, currentTime: number): number {
+    const cutoff = currentTime - MAX_AGE_SECONDS;
+    const start = this.count < MAX_POINTS ? 0 : this.head;
+    let n = 0;
+    for (let i = 0; i < this.count; i++) {
+      const bufIdx = (start + i) % MAX_POINTS;
+      if (this.timestamps[bufIdx] < cutoff) continue;
+      const pIdx = bufIdx * STRIDE;
+      const out = n * STRIDE;
+      target[out] = this.positions[pIdx];
+      target[out + 1] = this.positions[pIdx + 1];
+      target[out + 2] = this.positions[pIdx + 2];
+      n++;
+    }
+    return n;
+  }
+
   // 返回按时间顺序排列的点（旧→新），裁掉超过5秒的旧数据
   getPoints(currentTime: number): { positions: Vector3[]; count: number } {
     const result: Vector3[] = [];

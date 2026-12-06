@@ -7,7 +7,7 @@ import { TrajectoryBuffer } from '../ecs/TrajectoryBuffer';
 import { useRigidBodyRefRegistry } from './RigidBodyRefContext';
 import type { TrailComponent } from '../ecs/types';
 
-const SAMPLE_INTERVAL = 1 / 30; // 30Hz
+const SAMPLE_INTERVAL = 1 / 20; // 20Hz（轨迹平滑度足够，降低 CPU 采样与缓冲写入）
 const VELOCITY_THRESHOLD = 0.01;
 
 interface TrailEntry {
@@ -26,7 +26,8 @@ export function TrajectoryRenderer() {
 
   // 创建/更新 trail lines
   useFrame(() => {
-    if (!showTrails) return;
+    // 暂停时物理静止：停止采样，避免把同一位置重复写入轨迹缓冲
+    if (!showTrails || !isRunning) return;
 
     const now = performance.now() / 1000;
 
@@ -97,13 +98,11 @@ export function TrajectoryRenderer() {
         now
       );
 
-      // 更新 BufferGeometry
-      const { positions: pts, count } = buf.getPoints(now);
+      // 更新 BufferGeometry（直接写入 position 数组，零 Vector3 分配）
       const geo = entry.line.geometry;
-      const posAttr = geo.attributes
-        .position as THREE.BufferAttribute;
-      const colAttr = geo.attributes
-        .color as THREE.BufferAttribute;
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      const colAttr = geo.attributes.color as THREE.BufferAttribute;
+      const count = buf.writePointsInto(posAttr.array as Float32Array, now);
 
       const baseColor =
         entity.components.get('material') &&
@@ -114,7 +113,6 @@ export function TrajectoryRenderer() {
           : new THREE.Color('#ffffff');
 
       for (let i = 0; i < count; i++) {
-        posAttr.setXYZ(i, pts[i].x, pts[i].y, pts[i].z);
         const t = count > 1 ? i / (count - 1) : 1; // 0=旧, 1=新
         colAttr.setXYZ(
           i,

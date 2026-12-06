@@ -56,9 +56,17 @@ _Avoid_: tolerance、gap offset
 ObjectBuilder「虚影放置」按钮触发的放置模式（uiSlice.placement + PlacementGhost + placementCalc）：关闭对话框后半透明虚影跟随鼠标，吸附到已创建物体表面（raycast 过滤 userData.entityId，无命中兜底地面 y=0）；物体中心 = 命中点 + 法线 × 支撑距离（AABB 角点最大投影）+ 滚轮高度（0.1m 步进）；左键落位，Esc 取消并还原建造器状态。放置期间 OrbitControls 禁用。
 _Avoid_: drag placement、preview spawn
 
+**Conveyor Belt（传送带）**:
+cuboid 轨道 + conveyorBelt 组件（conveyorCalc + ConveyorBeltSystem）：带速 = 局部 +X 方向速度（负值反向，属性面板可改；整体旋转即改变输送方向）。驱动 = 库仑摩擦模型：带面检测盒内的 dynamic 刚体切向速度以 μg 上限向带速收敛（μ = 带顶面摩擦 × 物体摩擦），DRIVE_COMPENSATION=2（1× 抵消 Rapier 静止带面的错误摩擦，1× 真实带面摩擦驱动）。检测盒顶余量按被驱物体半高放宽。带面挡条纹理与端部滚筒（ConveyorBeltVisual）按带速滚动/旋转，侧梁按实体颜色染色。
+_Avoid_: belt、belt track
+
 **Splice（轨道拼接）**:
 constraint kind='splice' 的约束实体：新轨道按拼接面自动对齐到母版轨道（法线反向共线 + 面心重合，spliceCalc），并在接缝处生成检测盒——物体通过时按配置损耗速度（数值或百分比）。
 _Avoid_: track link、track joint
+
+**Conveyor Belt（传送带）**:
+平面轨道 + conveyorBelt 组件（speed，m/s，沿实体局部 +X、负值反向）的 TrackBuilder 第 5 种类型。ConveyorBeltSystem 每物理步对带面检测盒内的 dynamic 刚体施加库仑摩擦驱动（conveyorCalc）：maxDv = 2μg·dt（μ = 带顶面摩擦 × 物体摩擦，1×μg 抵消 Rapier 静止带面摩擦，1×μg 为真实驱动），能一步收敛时静摩擦吸附到带速；speed=0 时等同普通轨道。
+_Avoid_: belt、transporter
 
 **Rope / Rod（轻绳 / 轻杆）**:
 连接体的两种类型（constraint kind='rope' / 连杆实体+双球窝）：轻绳为只受拉的最大距离约束（rope joint，松弛有效）；轻杆为拉压双向的无质量刚性连杆（质量 0.01 的细圆柱 + 两端球窝）。

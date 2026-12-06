@@ -3,7 +3,21 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { getSpliceFaces, getEntryFace, toWorldFace, computeSplicePose, computeSeamBox, pickSpliceFace } from '../spliceCalc';
+import {
+  getSpliceFaces,
+  getEntryFace,
+  toWorldFace,
+  computeSplicePose,
+  computeSeamBox,
+  pickSpliceFace,
+  computeAlignHeightOffset,
+  applyWorldYOffset,
+  shiftSeamBoxForOffset,
+  localToWorldPoint,
+  type SpliceFace,
+  type SplicePose,
+} from '../spliceCalc';
+import { channelClearance } from '../doubleArcGeometry';
 
 describe('getSpliceFaces', () => {
   it('Test 1: cuboid → 四个竖直侧边', () => {
@@ -105,6 +119,166 @@ describe('pickSpliceFace', () => {
     expect(pickSpliceFace(faces, p0)!.faceId).toBe('end-0');
     const p1: [number, number, number] = [Math.cos((3 * Math.PI) / 4) * 4, Math.sin((3 * Math.PI) / 4) * 4, 0];
     expect(pickSpliceFace(faces, p1)!.faceId).toBe('end-1');
+  });
+});
+
+// ── 运行面高度差 / 一键对齐 ──
+
+describe('splice surface anchor + height alignment', () => {
+  it('cuboid 锚点 = 顶边中点', () => {
+    const faces = getSpliceFaces('cuboid', { halfWidth: 2, halfHeight: 1, halfDepth: 3 });
+    expect(faces[0].anchor).toEqual([-2, 1, 0]);
+    expect(faces[1].anchor).toEqual([2, 1, 0]);
+    expect(faces[2].anchor).toEqual([0, 1, 3]);
+    expect(faces[3].anchor).toEqual([0, 1, -3]);
+  });
+
+  it('arc 锚点在内弧滑动面（半径 innerR）', () => {
+    const faces = getSpliceFaces('arc', { innerR: 3, thickness: 0.5, arcAngle: 90, width: 2 });
+    const t0 = Math.PI / 4;
+    expect(faces[0].anchor![0]).toBeCloseTo(Math.cos(t0) * 3, 8);
+    expect(faces[0].anchor![1]).toBeCloseTo(Math.sin(t0) * 3, 8);
+  });
+
+  it('doubleArc 锚点在外壁内接触面（含通道游隙）', () => {
+    const gap = 0.6;
+    const faces = getSpliceFaces('doubleArc', {
+      innerR: 3,
+      channelGap: gap,
+      thickness: 0.5,
+      arcAngle: 360,
+      width: 2,
+    });
+    const rOut = 3 + gap + channelClearance(gap);
+    const rad = Math.hypot(faces[0].anchor![0], faces[0].anchor![1]);
+    expect(rad).toBeCloseTo(rOut, 8);
+  });
+
+  it('楔形锚点 = 拼接边高端顶点', () => {
+    const params = {
+      profile: [[0, 0], [6, 0], [6, 0.3], [0, 3]] as [number, number][],
+      thickness: 3,
+    };
+    const faces = getSpliceFaces('convexProfile', params);
+    expect(faces.find((f) => f.faceId === 'thin-end')!.anchor).toEqual([6, 0.3, 0]);
+    expect(faces.find((f) => f.faceId === 'thick-end')!.anchor).toEqual([0, 3, 0]);
+  });
+
+  it('toWorldFace 同步变换 anchor（母版旋转 30°）', () => {
+    const local = getSpliceFaces('cuboid', { halfWidth: 2, halfHeight: 1, halfDepth: 1 })[1];
+    const world = toWorldFace(local, [0, 1, 0], [0, 0, Math.PI / 6]);
+    // y = 1 + 2·sin30° + 1·cos30°
+    expect(world.anchor![1]).toBeCloseTo(1 + 2 * 0.5 + Math.cos(Math.PI / 6), 8);
+  });
+
+  it('同规格平面对拼：一键对齐高度差 ≈ 0', () => {
+    const master = toWorldFace(
+      getSpliceFaces('cuboid', { halfWidth: 2, halfHeight: 0.15, halfDepth: 1 })[1],
+      [0, 2, 0],
+      [0, 0, 0],
+    );
+    const entry = getEntryFace('cuboid', { halfWidth: 2, halfHeight: 0.15, halfDepth: 1 })!;
+    const pose = computeSplicePose(master, entry);
+    const dy = computeAlignHeightOffset(master, entry, pose);
+    expect(dy).not.toBeNull();
+    expect(Math.abs(dy!)).toBeLessThan(1e-9);
+  });
+
+  it('拼接位姿把入口法线精确映射到 −母版面法线（含反向弧面分支）', () => {
+    const masterFaces = getSpliceFaces('arc', { innerR: 3, thickness: 0.5, arcAngle: 90, width: 2 });
+    const masterFace = toWorldFace(masterFaces[0], [0, 1, 0], [0, 0, 0]);
+    const entry = getEntryFace('arc', { innerR: 3, thickness: 0.5, arcAngle: 90, width: 2 })!;
+    const pose = computeSplicePose(masterFace, entry);
+    const q = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(pose.rotation[0], pose.rotation[1], pose.rotation[2], 'XYZ'),
+    );
+    const entryNWorld = new THREE.Vector3(...entry.normal).applyQuaternion(q);
+    const masterN = new THREE.Vector3(...masterFace.normal);
+    expect(entryNWorld.dot(masterN)).toBeCloseTo(-1, 6);
+    // 入口面心与母版面心重合
+    const entryC = new THREE.Vector3(...entry.center)
+      .applyQuaternion(q)
+      .add(new THREE.Vector3(...pose.position));
+    expect(entryC.distanceTo(new THREE.Vector3(...masterFace.center))).toBeLessThan(1e-6);
+  });
+
+  it('跨形状不变量：对齐后入口运行面世界 Y = 母版运行面世界 Y', () => {
+    const masterParams: Record<string, any> = {
+      cuboid: { halfWidth: 2, halfHeight: 0.3, halfDepth: 1 },
+      arc: { innerR: 3, thickness: 0.5, arcAngle: 90, width: 2 },
+      doubleArc: { innerR: 3, channelGap: 0.6, thickness: 0.5, arcAngle: 360, width: 2 },
+      convexProfile: { profile: [[0, 0], [6, 0], [6, 0.3], [0, 3]], thickness: 3 },
+    };
+    const shapes = Object.keys(masterParams) as Array<'cuboid' | 'arc' | 'doubleArc' | 'convexProfile'>;
+    for (const masterShape of shapes) {
+      const masterFaces = getSpliceFaces(masterShape, masterParams[masterShape]);
+      const masterFace = toWorldFace(masterFaces[0], [0, 1, 0], [0, 0, 0]);
+      for (const newShape of shapes) {
+        const entry = getEntryFace(newShape, masterParams[newShape]);
+        if (!entry || !masterFace.anchor || !entry.anchor) continue;
+        const pose = computeSplicePose(masterFace, entry);
+        // 法线也必须精确贴合（反向分支曾对弧面端面绕 Y 翻转导致 90° 偏差）
+        const q = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(pose.rotation[0], pose.rotation[1], pose.rotation[2], 'XYZ'),
+        );
+        const entryNWorld = new THREE.Vector3(...entry.normal).applyQuaternion(q);
+        expect(entryNWorld.dot(new THREE.Vector3(...masterFace.normal))).toBeCloseTo(-1, 6);
+
+        const dy = computeAlignHeightOffset(masterFace, entry, pose);
+        expect(dy).not.toBeNull();
+        const finalPose = applyWorldYOffset(pose, dy!);
+        const entryWorldY = localToWorldPoint(entry.anchor, finalPose.position, finalPose.rotation)[1];
+        expect(entryWorldY).toBeCloseTo(masterFace.anchor[1], 6);
+      }
+    }
+  });
+
+  it('缺少 anchor → 返回 null（禁用一键对齐）', () => {
+    const bare: SpliceFace = {
+      faceId: 'x',
+      label: 'x',
+      center: [0, 0, 0],
+      normal: [1, 0, 0],
+      width: 1,
+    };
+    const pose: SplicePose = { position: [0, 0, 0], rotation: [0, 0, 0] };
+    expect(computeAlignHeightOffset(bare, bare, pose)).toBeNull();
+  });
+
+  it('applyWorldYOffset 只移 world Y，不修改入参', () => {
+    const pose: SplicePose = { position: [1, 2, 3], rotation: [0.1, 0.2, 0.3] };
+    const out = applyWorldYOffset(pose, 1.5);
+    expect(out.position).toEqual([1, 3.5, 3]);
+    expect(out.rotation).toEqual(pose.rotation);
+    expect(pose.position).toEqual([1, 2, 3]);
+  });
+
+  it('shiftSeamBoxForOffset：dy=0 恒等；水平法线时仅 y 半高 +1', () => {
+    const master = { center: [2, 0, 0] as [number, number, number], normal: [1, 0, 0] as [number, number, number] };
+    const entry = getEntryFace('cuboid', { halfWidth: 2, halfDepth: 1.5 })!;
+    const seam = computeSeamBox(master, entry);
+    expect(shiftSeamBoxForOffset(seam, 0)).toBe(seam);
+    const shifted = shiftSeamBoxForOffset(seam, 2);
+    expect(shifted.center[1]).toBeCloseTo(1, 8);
+    expect(shifted.halfExtents[1]).toBeCloseTo(seam.halfExtents[1] + 1, 8);
+    expect(shifted.halfExtents[0]).toBeCloseTo(seam.halfExtents[0], 8);
+    expect(shifted.halfExtents[2]).toBeCloseTo(seam.halfExtents[2], 8);
+  });
+
+  it('shiftSeamBoxForOffset：弧面端面把世界 Y 位移投影到局部 x/y 两轴', () => {
+    const n = new THREE.Vector3(Math.SQRT1_2, Math.SQRT1_2, 0);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), n);
+    const seam = {
+      center: [0, 0, 0] as [number, number, number],
+      normal: [n.x, n.y, 0] as [number, number, number],
+      halfExtents: [0.3, 2, 1] as [number, number, number],
+      quaternion: [q.x, q.y, q.z, q.w] as [number, number, number, number],
+    };
+    const out = shiftSeamBoxForOffset(seam, 2);
+    // 世界 (0,1,0) 在 seam 局部 x/y 上都有 ≈0.707 的分量
+    expect(out.halfExtents[0]).toBeGreaterThan(0.3 + 0.6);
+    expect(out.halfExtents[1]).toBeGreaterThan(2 + 0.6);
+    expect(out.halfExtents[2]).toBeCloseTo(1, 8);
   });
 });
 

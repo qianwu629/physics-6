@@ -2,7 +2,7 @@
  * TrackBuilder — 轨道建造器（P4）
  *
  * 三栏布局（与 ObjectBuilder 同构）：
- * - 左栏：轨道类型（平面/斜面/圆弧面）+ 已创建轨道列表
+ * - 左栏：轨道类型（平面/斜面/圆弧面/双弧圆轨道/传送带）+ 已创建轨道列表
  * - 中栏：3D 预览（点击面编辑摩擦）
  * - 右栏：类型参数 + 可否滑动（fixed/dynamic）+ 面摩擦与固定 + 位置 + 颜色
  *
@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { ExtrudeGeometry, Shape } from 'three';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
 import { computeHullPoints } from '../ecs/faceGeometry';
-import { RectangleHorizontal, Triangle, Spline, Donut } from 'lucide-react';
+import { RectangleHorizontal, Triangle, Spline, Donut, MoveRight, AlignVerticalJustifyCenter } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -27,18 +27,22 @@ import { Button } from './ui/button';
 import { Switch } from './ui/switch';
 import { Slider } from './ui/slider';
 import { useSimulationStore } from '../store';
-import { createPlaneTrackEntity, createArcTrackEntity, createWedgeTrackEntity, createDoubleArcTrackEntity, createSpliceEntity, attachFaces } from '../ecs/Entity';
+import { createPlaneTrackEntity, createArcTrackEntity, createWedgeTrackEntity, createDoubleArcTrackEntity, createConveyorBeltEntity, createSpliceEntity, attachFaces } from '../ecs/Entity';
 import { getShapeFaces, type FaceDefinition } from '../ecs/faceGeometry';
 import { pickFace } from '../ecs/pickFace';
 import { slopeWedgeProfile } from '../ecs/profileGeometry';
 import { arcSectorOutline, type ArcParams } from '../ecs/arcGeometry';
 import { doubleArcBandOutlines } from '../ecs/doubleArcGeometry';
+import { smoothCreased } from '../ecs/visualGeometry';
 import {
   getSpliceFaces,
   getEntryFace,
   toWorldFace,
   computeSplicePose,
   computeSeamBox,
+  computeAlignHeightOffset,
+  applyWorldYOffset,
+  shiftSeamBoxForOffset,
   pickSpliceFace,
   type SpliceFace,
   type SplicePose,
@@ -49,12 +53,12 @@ import { MAX_ENTITIES } from '../store/entitySlice';
 
 // ── 类型 ──
 
-type TrackType = 'plane' | 'slope' | 'arc' | 'doubleArc';
+type TrackType = 'plane' | 'slope' | 'arc' | 'doubleArc' | 'conveyor';
 
 interface TrackState {
   type: TrackType;
-  halfWidth: number;    // plane/slope
-  halfDepth: number;    // plane/slope
+  halfWidth: number;    // plane/slope/conveyor
+  halfDepth: number;    // plane/slope/conveyor
   slopeAngle: number;   // slope（度）
   thinT: number;        // slope 薄端厚度（拼接时自动匹配母版面厚）
   innerR: number;       // arc/doubleArc
@@ -62,6 +66,7 @@ interface TrackState {
   arcWidth: number;     // arc/doubleArc
   arcThickness: number; // arc/doubleArc
   channelGap: number;   // doubleArc 通道宽度（内径 = 可通过球的最大直径）
+  beltSpeed: number;    // conveyor 带速 (m/s)，负值 = 局部 −X 反向
   friction: number;
   movable: boolean;     // 可滑动（dynamic）
   position: [number, number, number];
@@ -79,6 +84,7 @@ const DEFAULT_STATE: TrackState = {
   arcWidth: 2,
   arcThickness: 0.5,
   channelGap: 0.6,
+  beltSpeed: 2,
   friction: 0.3,
   movable: false,
   position: [0, 2, 0],
@@ -90,6 +96,7 @@ const TRACK_TYPES: { type: TrackType; label: string; Icon: typeof RectangleHoriz
   { type: 'slope', label: '斜面', Icon: Triangle, hint: '角度可调的斜面轨道' },
   { type: 'arc', label: '圆弧面', Icon: Spline, hint: '环形扇区曲面轨道' },
   { type: 'doubleArc', label: '双弧圆轨道', Icon: Donut, hint: '内外两道环壁形成环形通道，通道宽度 = 可通过球的最大直径' },
+  { type: 'conveyor', label: '传送带', Icon: MoveRight, hint: '沿长度方向（局部 +X）驱动物体，带速可调、负值反向' },
 ];
 
 const COLOR_PRESETS = ['#8b7fd4', '#457b9d', '#2a9d8f', '#e9c46a', '#f4a261', '#e76f51', '#fafafa'];
@@ -97,6 +104,7 @@ const COLOR_PRESETS = ['#8b7fd4', '#457b9d', '#2a9d8f', '#e9c46a', '#f4a261', '#
 function deriveCollider(state: TrackState): { shape: ColliderShape; params: ColliderParams } {
   switch (state.type) {
     case 'plane':
+    case 'conveyor':
       return { shape: 'cuboid', params: { halfWidth: state.halfWidth, halfHeight: 0.15, halfDepth: state.halfDepth } };
     case 'slope':
       // 楔形斜面：梯形凸体（薄端在 +x，薄边厚度 thinT，拼接时与母版面等厚）
@@ -184,7 +192,7 @@ function TrackPreviewMesh({
       for (let i = 0; i < raw.length; i += 3) {
         vecs.push(new THREE.Vector3(raw[i], raw[i + 1], raw[i + 2]));
       }
-      return new ConvexGeometry(vecs);
+      return smoothCreased(new ConvexGeometry(vecs));
     }
     if (shape !== 'arc') return null;
     const arcParams: ArcParams = {
@@ -193,13 +201,16 @@ function TrackPreviewMesh({
       arcAngleDeg: params.arcAngle ?? 90,
       width: params.width ?? 2,
     };
-    const outline = arcSectorOutline(arcParams);
+    const outline = arcSectorOutline(
+      arcParams,
+      Math.max(48, Math.ceil(arcParams.arcAngleDeg / 2)), // 视觉分段 ≤ 2° / 面
+    );
     const shape2d = new Shape();
     shape2d.moveTo(outline[0][0], outline[0][1]);
     for (let i = 1; i < outline.length; i++) shape2d.lineTo(outline[i][0], outline[i][1]);
     const geo = new ExtrudeGeometry(shape2d, { depth: arcParams.width, bevelEnabled: false });
     geo.translate(0, 0, -arcParams.width / 2);
-    return geo;
+    return smoothCreased(geo);
   }, [shape, params]);
 
   // 双弧圆轨道：内/外两条环带几何
@@ -212,7 +223,7 @@ function TrackPreviewMesh({
       thickness: params.thickness ?? 0.5,
       arcAngleDeg: params.arcAngle ?? 360,
       width: w,
-      segments: params.segments,
+      segments: Math.max(96, params.segments ?? 48),
     });
     const mk = (outline: [number, number][]) => {
       const shape2d = new Shape();
@@ -220,7 +231,7 @@ function TrackPreviewMesh({
       for (let i = 1; i < outline.length; i++) shape2d.lineTo(outline[i][0], outline[i][1]);
       const geo = new ExtrudeGeometry(shape2d, { depth: w, bevelEnabled: false });
       geo.translate(0, 0, -w / 2);
-      return geo;
+      return smoothCreased(geo);
     };
     return { inner: mk(inner), outer: mk(outer) };
   }, [shape, params]);
@@ -319,7 +330,7 @@ function MasterPreviewMesh({
       for (let i = 0; i < raw.length; i += 3) {
         vecs.push(new THREE.Vector3(raw[i], raw[i + 1], raw[i + 2]));
       }
-      return new ConvexGeometry(vecs);
+      return smoothCreased(new ConvexGeometry(vecs));
     }
     if (collider.shape !== 'arc') return null;
     const arcParams: ArcParams = {
@@ -328,13 +339,16 @@ function MasterPreviewMesh({
       arcAngleDeg: collider.params.arcAngle ?? 90,
       width: collider.params.width ?? 2,
     };
-    const outline = arcSectorOutline(arcParams);
+    const outline = arcSectorOutline(
+      arcParams,
+      Math.max(48, Math.ceil(arcParams.arcAngleDeg / 2)), // 视觉分段 ≤ 2° / 面
+    );
     const shape2d = new Shape();
     shape2d.moveTo(outline[0][0], outline[0][1]);
     for (let i = 1; i < outline.length; i++) shape2d.lineTo(outline[i][0], outline[i][1]);
     const geo = new ExtrudeGeometry(shape2d, { depth: arcParams.width, bevelEnabled: false });
     geo.translate(0, 0, -arcParams.width / 2);
-    return geo;
+    return smoothCreased(geo);
   }, [collider]);
 
   const doubleArcGeos = useMemo(() => {
@@ -346,7 +360,7 @@ function MasterPreviewMesh({
       thickness: collider.params.thickness ?? 0.5,
       arcAngleDeg: collider.params.arcAngle ?? 360,
       width: w,
-      segments: collider.params.segments,
+      segments: Math.max(96, collider.params.segments ?? 48),
     });
     const mk = (outline: [number, number][]) => {
       const shape2d = new Shape();
@@ -354,7 +368,7 @@ function MasterPreviewMesh({
       for (let i = 1; i < outline.length; i++) shape2d.lineTo(outline[i][0], outline[i][1]);
       const geo = new ExtrudeGeometry(shape2d, { depth: w, bevelEnabled: false });
       geo.translate(0, 0, -w / 2);
-      return geo;
+      return smoothCreased(geo);
     };
     return { inner: mk(inner), outer: mk(outer) };
   }, [collider]);
@@ -433,7 +447,8 @@ export default function TrackBuilder() {
   // ── 拼接模式状态 ──
   const [masterTrackId, setMasterTrackId] = useState<string | null>(null);
   const [spliceWorldFace, setSpliceWorldFace] = useState<SpliceFace | null>(null);
-  const [pose, setPose] = useState<SplicePose | null>(null);
+  // 运行面高度差（世界 Y）：拼接位姿 = 面心自动对齐 + 该高度差
+  const [heightOffset, setHeightOffset] = useState(0);
   const [lossType, setLossType] = useState<'value' | 'percent'>('percent');
   const [loss, setLoss] = useState(0.2);
 
@@ -449,7 +464,7 @@ export default function TrackBuilder() {
       setError(null);
       setMasterTrackId(null);
       setSpliceWorldFace(null);
-      setPose(null);
+      setHeightOffset(0);
     }
   }, [open]);
 
@@ -462,9 +477,11 @@ export default function TrackBuilder() {
     return defs;
   }, [shape, params, state.type]);
 
-  // 已创建轨道（拼接母版候选）
+  // 已创建轨道（拼接母版候选；传送带名字不含「轨道」，按组件补充判定）
   const existingTracks = useMemo(() => {
-    return Array.from(entities.values()).filter((e) => e.name.includes('轨道'));
+    return Array.from(entities.values()).filter(
+      (e) => e.name.includes('轨道') || e.components.has('conveyorBelt'),
+    );
   }, [entities]);
 
   const masterEntity = masterTrackId ? entities.get(masterTrackId) : undefined;
@@ -474,6 +491,26 @@ export default function TrackBuilder() {
     () => (masterCollider ? getSpliceFaces(masterCollider.shape, masterCollider.params) : []),
     [masterCollider],
   );
+
+  // ── 拼接位姿：面心自动对齐（base）+ 用户高度差（世界 Y）──
+  // 从 spliceWorldFace + 当前入口面派生，参数/薄端厚度变化时位姿自动跟随。
+  const entryFace = useMemo(() => getEntryFace(shape, params), [shape, params]);
+  const basePose = useMemo<SplicePose | null>(
+    () => (spliceWorldFace && entryFace ? computeSplicePose(spliceWorldFace, entryFace) : null),
+    [spliceWorldFace, entryFace],
+  );
+  const finalPose = useMemo<SplicePose | null>(
+    () => (basePose ? applyWorldYOffset(basePose, heightOffset) : null),
+    [basePose, heightOffset],
+  );
+  const alignOffset = useMemo(
+    () =>
+      basePose && spliceWorldFace && entryFace
+        ? computeAlignHeightOffset(spliceWorldFace, entryFace, basePose)
+        : null,
+    [basePose, spliceWorldFace, entryFace],
+  );
+  const canAlign = !!spliceWorldFace && alignOffset !== null;
 
   // 点击母版上的点 → 最近拼接面 → 世界系面 + 对齐位姿
   const handleMasterPickPoint = useCallback(
@@ -498,11 +535,17 @@ export default function TrackBuilder() {
         return;
       }
       setSpliceWorldFace(worldFace);
-      setPose(computeSplicePose(worldFace, entry));
+      setHeightOffset(0);
       setError(null);
     },
     [masterCollider, masterTransform, masterSpliceFaces, shape, params, state.type, state.thinT],
   );
+
+  // 一键对齐：按两侧运行面基准点求世界 Y 差值（round 到 1mm，消除浮点噪声）
+  const handleAutoAlign = useCallback(() => {
+    if (alignOffset === null) return;
+    setHeightOffset(Math.round(alignOffset * 1000) / 1000);
+  }, [alignOffset]);
 
   const handlePickFace = useCallback((faceId: string) => {
     setSelectedFaceId(faceId);
@@ -520,6 +563,9 @@ export default function TrackBuilder() {
     switch (state.type) {
       case 'plane':
         entity = createPlaneTrackEntity(state.halfWidth, state.halfDepth, state.friction, state.color, state.position);
+        break;
+      case 'conveyor':
+        entity = createConveyorBeltEntity(state.halfWidth, state.halfDepth, state.friction, state.beltSpeed, state.color, state.position);
         break;
       case 'slope':
         entity = createWedgeTrackEntity(
@@ -584,9 +630,9 @@ export default function TrackBuilder() {
     closeBuilder();
   }, [state, faceList, faceOverrides, addEntity, closeBuilder]);
 
-  // ── 确认拼接：按对齐位姿创建新轨道 + splice 约束 ──
+  // ── 确认拼接：按对齐位姿 + 高度差创建新轨道 + splice 约束 ──
   const handleConfirmSplice = useCallback(() => {
-    if (!masterTrackId || !spliceWorldFace || !pose) return;
+    if (!masterTrackId || !spliceWorldFace || !finalPose || !entryFace) return;
     if (entities.size + 2 > MAX_ENTITIES) {
       setError(`场景实体数量上限 (${MAX_ENTITIES}) 不足，无法拼接`);
       return;
@@ -596,7 +642,10 @@ export default function TrackBuilder() {
     let entity: Entity;
     switch (state.type) {
       case 'plane':
-        entity = createPlaneTrackEntity(state.halfWidth, state.halfDepth, state.friction, state.color, pose.position);
+        entity = createPlaneTrackEntity(state.halfWidth, state.halfDepth, state.friction, state.color, finalPose.position);
+        break;
+      case 'conveyor':
+        entity = createConveyorBeltEntity(state.halfWidth, state.halfDepth, state.friction, state.beltSpeed, state.color, finalPose.position);
         break;
       case 'slope':
         entity = createWedgeTrackEntity(
@@ -604,7 +653,7 @@ export default function TrackBuilder() {
           state.halfDepth,
           state.friction,
           state.color,
-          pose.position,
+          finalPose.position,
         );
         break;
       case 'arc':
@@ -615,7 +664,7 @@ export default function TrackBuilder() {
           state.arcWidth,
           state.friction,
           state.color,
-          pose.position,
+          finalPose.position,
         );
         break;
       case 'doubleArc':
@@ -627,7 +676,7 @@ export default function TrackBuilder() {
           state.arcWidth,
           state.friction,
           state.color,
-          pose.position,
+          finalPose.position,
         );
         break;
     }
@@ -636,7 +685,7 @@ export default function TrackBuilder() {
     const tr = entity.components.get('transform') as TransformComponent | undefined;
     if (tr) {
       const newComponents = new Map(entity.components);
-      newComponents.set('transform', { ...tr, position: pose.position, rotation: pose.rotation } as TransformComponent);
+      newComponents.set('transform', { ...tr, position: finalPose.position, rotation: finalPose.rotation } as TransformComponent);
       entity = { ...entity, components: newComponents };
     }
 
@@ -661,9 +710,8 @@ export default function TrackBuilder() {
       }
     }
 
-    // 2. 接缝损耗约束
-    const entry = getEntryFace(shape, params)!;
-    const seam = computeSeamBox(spliceWorldFace, entry);
+    // 2. 接缝损耗约束（检测盒随高度差同步平移/扩展）
+    const seam = shiftSeamBoxForOffset(computeSeamBox(spliceWorldFace, entryFace), heightOffset);
     const splice = createSpliceEntity(masterTrackId, entity.id, {
       faceId: spliceWorldFace.faceId,
       center: seam.center,
@@ -682,8 +730,8 @@ export default function TrackBuilder() {
     setError(null);
     // 保留对话框与母版选择，便于连续拼接下一段
     setSpliceWorldFace(null);
-    setPose(null);
-  }, [masterTrackId, spliceWorldFace, pose, entities.size, state, faceList, faceOverrides, shape, params, lossType, loss, addEntity]);
+    setHeightOffset(0);
+  }, [masterTrackId, spliceWorldFace, finalPose, entryFace, heightOffset, entities.size, state, faceList, faceOverrides, lossType, loss, addEntity]);
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && closeBuilder()}>
@@ -713,7 +761,11 @@ export default function TrackBuilder() {
               <button
                 key={type}
                 type="button"
-                onClick={() => patch('type', type)}
+                onClick={() => {
+                  patch('type', type);
+                  setHeightOffset(0);
+                  setError(null);
+                }}
                 className="w-full flex items-center gap-2 p-2 rounded-lg border text-xs transition-all"
                 style={{
                   borderColor: state.type === type ? 'var(--holo)' : 'var(--glass-border)',
@@ -741,7 +793,7 @@ export default function TrackBuilder() {
                   onClick={() => {
                     setMasterTrackId(masterTrackId === e.id ? null : e.id);
                     setSpliceWorldFace(null);
-                    setPose(null);
+                    setHeightOffset(0);
                     setError(null);
                   }}
                   className="w-full text-left px-1.5 py-1 rounded border text-xs truncate transition-all"
@@ -769,8 +821,8 @@ export default function TrackBuilder() {
               {masterEntity ? (
                 <>
                   <MasterPreviewMesh entity={masterEntity} onPickPoint={handleMasterPickPoint} />
-                  {pose && (
-                    <group position={pose.position} rotation={pose.rotation}>
+                  {finalPose && (
+                    <group position={finalPose.position} rotation={finalPose.rotation}>
                       <TrackPreviewMesh state={state} shape={shape} params={params} spin={false} ghost />
                     </group>
                   )}
@@ -802,10 +854,18 @@ export default function TrackBuilder() {
           {/* ── 右栏：参数 + 面摩擦 ── */}
           <div className="w-56 shrink-0 space-y-2.5 overflow-y-auto pr-1">
             <div className="text-xs font-semibold text-[var(--muted-foreground)] uppercase tracking-wider">轨道参数</div>
-            {(state.type === 'plane' || state.type === 'slope') && (
+            {(state.type === 'plane' || state.type === 'slope' || state.type === 'conveyor') && (
               <>
                 <NumField label="半宽" value={state.halfWidth} onChange={(v) => patch('halfWidth', v)} min={0.5} max={10} unit="m" />
                 <NumField label="半深" value={state.halfDepth} onChange={(v) => patch('halfDepth', v)} min={0.5} max={10} unit="m" />
+              </>
+            )}
+            {state.type === 'conveyor' && (
+              <>
+                <NumField label="带速" value={state.beltSpeed} onChange={(v) => patch('beltSpeed', v)} min={-20} max={20} step={0.1} unit="m/s" />
+                <p className="text-[10px] -mt-1" style={{ color: 'var(--text-dim)' }}>
+                  沿长度方向（局部 +X）输送，负值反向
+                </p>
               </>
             )}
             {state.type === 'slope' && (
@@ -912,6 +972,41 @@ export default function TrackBuilder() {
                     ? `拼到「${masterEntity?.name}」的 ${spliceWorldFace.label}，新轨道已自动对齐（半透明预览）`
                     : '在中间 3D 预览中点击母版的拼接面（端面/侧边）'}
                 </p>
+                {spliceWorldFace && (
+                  <>
+                    <div className="text-xs font-semibold text-[var(--muted-foreground)] uppercase tracking-wider pt-1">
+                      运行面高度
+                    </div>
+                    <NumField
+                      label="高度差（世界 Y）"
+                      value={heightOffset}
+                      onChange={setHeightOffset}
+                      min={-20}
+                      max={20}
+                      step={0.01}
+                      unit="m"
+                    />
+                    <p className="text-[10px] -mt-1" style={{ color: 'var(--text-dim)' }}>
+                      正值抬高新轨道；接缝检测盒会随高度差同步调整
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="w-full"
+                      disabled={!canAlign}
+                      onClick={handleAutoAlign}
+                      title={canAlign ? '按两侧运行面基准点自动计算高度差' : '当前拼接面缺少运行面基准，请手动调节'}
+                    >
+                      <AlignVerticalJustifyCenter size={14} /> 一键对齐运行面
+                    </Button>
+                    {!canAlign && (
+                      <p className="text-[10px]" style={{ color: 'var(--text-dim)' }}>
+                        该轨道/拼接面暂不支持自动对齐，可手动调节高度差
+                      </p>
+                    )}
+                  </>
+                )}
                 <div className="grid grid-cols-2 gap-1.5">
                   {(['percent', 'value'] as const).map((t) => (
                     <button
@@ -940,15 +1035,15 @@ export default function TrackBuilder() {
                 />
                 <Button
                   type="button"
-                  disabled={!pose}
+                  disabled={!finalPose}
                   onClick={handleConfirmSplice}
                   className="w-full"
                   style={{
-                    backgroundColor: pose ? 'var(--holo)' : 'var(--text-dim)',
+                    backgroundColor: finalPose ? 'var(--holo)' : 'var(--text-dim)',
                     color: 'var(--primary-foreground)',
                   }}
                 >
-                  {pose ? '确认拼接' : '先点击母版拼接面'}
+                  {finalPose ? '确认拼接' : '先点击母版拼接面'}
                 </Button>
               </>
             )}

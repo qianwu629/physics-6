@@ -5,7 +5,7 @@ import type {
   RevoluteJointParams, SphericalJointParams, RopeJointParams, SpliceParams,
   ForceFieldKind, ForceFieldComponent,
   UniformFieldComponent, GravityFieldComponent, ElectricFieldComponent, MagneticFieldComponent,
-  CurrentSourceComponent, FaceFriction,
+  CurrentSourceComponent, ConveyorBeltComponent, FaceFriction,
 } from './types';
 import { DEFAULT_COLORS, DEFAULT_MATERIAL } from './components/Material';
 
@@ -255,6 +255,27 @@ export function createPlaneTrackEntity(
     { type: 'velocity', linearVelocity: [0, 0, 0], angularVelocity: [0, 0, 0] } as VelocityComponent,
   ];
   return createEntity(`track-plane-${n}`, `平面轨道-${n}`, components);
+}
+
+/** 创建传送带（平面轨道薄板 + conveyorBelt 组件，fixed；运动方向 = 局部 +X，负速反向） */
+export function createConveyorBeltEntity(
+  halfWidth: number,
+  halfDepth: number,
+  friction: number,
+  speed: number,
+  color?: string,
+  position?: [number, number, number],
+): Entity {
+  const n = nextNumber();
+  const components: Component[] = [
+    { type: 'transform', position: position ?? [0, 2, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } as TransformComponent,
+    { type: 'rigidBody', kind: 'fixed', mass: 0, restitution: 0.5, friction, charge: 0 } as RigidBodyComponent,
+    { type: 'collider', shape: 'cuboid', params: { halfWidth, halfHeight: 0.15, halfDepth } } as ColliderComponent,
+    { type: 'material', color: color ?? '#e9c46a', roughness: DEFAULT_MATERIAL.roughness, metalness: DEFAULT_MATERIAL.metalness } as MaterialComponent,
+    { type: 'velocity', linearVelocity: [0, 0, 0], angularVelocity: [0, 0, 0] } as VelocityComponent,
+    { type: 'conveyorBelt', speed } as ConveyorBeltComponent,
+  ];
+  return createEntity(`track-conveyor-${n}`, `传送带-${n}`, components);
 }
 
 /** 创建圆弧轨道（环形扇区，fixed；楔块分解凸碰撞体） */

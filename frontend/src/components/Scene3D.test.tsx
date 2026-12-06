@@ -33,12 +33,24 @@ vi.mock('@react-three/drei', () => ({
   GizmoViewport: () => <div data-testid="gizmo-viewport" />,
   Outlines: () => <div data-testid="outlines" />,
   Stars: () => <div data-testid="stars" />,
+  Environment: ({ children }: { children: React.ReactNode }) => (
+    <div data-testid="environment">{children}</div>
+  ),
+  Lightformer: () => <div data-testid="lightformer" />,
 }));
 
-vi.mock('@react-three/postprocessing', () => ({
-  EffectComposer: ({ children }: { children: React.ReactNode }) => <div data-testid="effect-composer">{children}</div>,
-  Bloom: () => <div data-testid="bloom" />,
-}));
+vi.mock('@react-three/postprocessing', async () => {
+  const React = await import('react');
+  return {
+    EffectComposer: ({ children }: { children: React.ReactNode }) => (
+      <div data-testid="effect-composer">{children}</div>
+    ),
+    EffectComposerContext: React.createContext(null),
+    Bloom: () => <div data-testid="bloom" />,
+    ToneMapping: () => <div data-testid="tone-mapping" />,
+    FXAA: () => <div data-testid="fxaa" />,
+  };
+});
 
 vi.mock('three', async (importOriginal) => {
   const actual = await importOriginal<typeof import('three')>();
@@ -75,11 +87,11 @@ vi.mock('three', async (importOriginal) => {
       this.z = z;
       this.order = order;
     }),
-    // Geometries（带 type 属性，供 instanceof 检查替代判断）
-    CylinderGeometry: vi.fn(function(this: any) { this.type = 'CylinderGeometry'; }),
-    ConeGeometry: vi.fn(function(this: any) { this.type = 'ConeGeometry'; }),
-    SphereGeometry: vi.fn(function(this: any) { this.type = 'SphereGeometry'; }),
-    BoxGeometry: vi.fn(function(this: any) { this.type = 'BoxGeometry'; }),
+    // Geometries（带 type 属性，供 instanceof 检查替代判断；模块级几何会调用 rotateX）
+    CylinderGeometry: vi.fn(function(this: any) { this.type = 'CylinderGeometry'; this.rotateX = vi.fn(); }),
+    ConeGeometry: vi.fn(function(this: any) { this.type = 'ConeGeometry'; this.rotateX = vi.fn(); }),
+    SphereGeometry: vi.fn(function(this: any) { this.type = 'SphereGeometry'; this.rotateX = vi.fn(); }),
+    BoxGeometry: vi.fn(function(this: any) { this.type = 'BoxGeometry'; this.rotateX = vi.fn(); }),
     BufferGeometry: vi.fn(function(this: any) {
       this.type = 'BufferGeometry';
       this.setAttribute = vi.fn();
@@ -174,12 +186,14 @@ describe('Scene3D', () => {
       expect(canvas).toBeDefined();
     });
 
-    it('should render Sci-fi Lab visuals: Stars + Bloom (Ticket 4)', async () => {
+    it('should render Sci-fi Lab visuals: Stars + IBL + Bloom + ACES tone mapping', async () => {
       const { default: Scene3D } = await import('./Scene3D');
       const { getByTestId } = render(<Scene3D />);
       expect(getByTestId('stars')).toBeDefined();
+      expect(getByTestId('environment')).toBeDefined();
       expect(getByTestId('effect-composer')).toBeDefined();
       expect(getByTestId('bloom')).toBeDefined();
+      expect(getByTestId('tone-mapping')).toBeDefined();
     });
 
     it('should render Physics world', async () => {

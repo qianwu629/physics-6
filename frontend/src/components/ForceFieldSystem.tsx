@@ -49,6 +49,22 @@ export function ForceFieldSystem() {
 
     const dt = typeof world?.timestep === 'number' && world.timestep > 0 ? world.timestep : FALLBACK_DT;
 
+    // 廉价门控：没有力场/电流源/带电实体时直接返回，
+    // 避免每个 120Hz 子步都建数组、逐实体 getRef/translation。
+    let hasWork = false;
+    for (const [, entity] of entities) {
+      if (entity.components.has('forceField') || entity.components.has('currentSource')) {
+        hasWork = true;
+        break;
+      }
+      const rb = entity.components.get('rigidBody') as RigidBodyComponent | undefined;
+      if (rb && rb.charge !== 0) {
+        hasWork = true;
+        break;
+      }
+    }
+    if (!hasWork) return;
+
     // ── 1. 收集力场、场源和 dynamic 实体快照 ──
     const fields: ForceFieldComponent[] = [];
     const chargeSources: ChargeSource[] = [];

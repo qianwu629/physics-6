@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Physis Engine — 高中物理题模拟</title>
+  </head>
+  <body>
+    <header id="topbar">
+      <span class="logo">Physis <em>Engine</em></span>
+      <div id="transport">
+        <button id="btn-play" class="primary" title="空格">▶ 播放</button>
+        <button id="btn-step" title="推进 0.02 s">单步</button>
+        <button id="btn-reset" title="R">重置</button>
+        <label class="speed">
+          倍速
+          <select id="sel-speed">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+            <option value="5">5×</option>
+          </select>
+        </label>
+        <label class="chk"><input type="checkbox" id="chk-vel" checked /> 速度矢量</label>
+        <label class="chk"><input type="checkbox" id="chk-trail" checked /> 轨迹</label>
+      </div>
+      <div class="spacer"></div>
+      <select id="sel-preset" title="载入预设场景">
+        <option value="">载入预设…</option>
+      </select>
+      <button id="btn-json" title="查看/编辑场景 JSON">JSON</button>
+    </header>
+    <div id="app">
+      <aside id="palette">
+        <h2>元件</h2>
+        <button data-tool="track" class="tool">直轨 / 斜面</button>
+        <button data-tool="arc" class="tool">圆弧</button>
+        <button data-tool="conveyor" class="tool">传送带</button>
+        <button data-tool="rails" class="tool">电磁导轨</button>
+        <button data-tool="board" class="tool">木板</button>
+        <button data-tool="slider" class="tool">滑块 / 粒子</button>
+        <button data-tool="fieldE" class="tool">电场区</button>
+        <button data-tool="fieldB" class="tool">磁场区</button>
+        <button data-tool="spring" class="tool">弹簧</button>
+        <button data-tool="rope" class="tool">轻绳滑轮</button>
+        <button data-tool="pendulum" class="tool">单摆</button>
+        <button data-tool="gravity" class="tool">引力中心</button>
+        <h2>光学</h2>
+        <button data-tool="medium" class="tool">介质区</button>
+        <button data-tool="light" class="tool">光源</button>
+        <h2>电路</h2>
+        <button data-tool="resistor" class="tool">电阻</button>
+        <button data-tool="source" class="tool">电源</button>
+        <button data-tool="ammeter" class="tool">电流表</button>
+        <button data-tool="voltmeter" class="tool">电压表</button>
+        <button data-tool="switch" class="tool">电键</button>
+        <p class="hint">
+          拖放画直轨/导轨;端点附近自动吸附拼接。<br />
+          圆弧:点已有端点沿切向延续。<br />
+          木板:点链端放置。<br />
+          滑块:点轨道放滑块;点空白放自由粒子(每次新增一个)。<br />
+          弹簧/轻绳:依次点两个物体(弹簧第二点可为空白=锚点)。<br />
+          单摆:先点自由粒子,再点支点。<br />
+          引力中心:单击放置。<br />
+          场区/介质区:拖画矩形,Shift 拖画圆形。<br />
+          光源:按下定位,拖出方向。<br />
+          电路支路:网格拖线,端点即成节点。<br />
+          热学/变压器/输电:全局面板启用后右侧面板编辑。<br />
+          单击选中,Delete 删除。
+        </p>
+      </aside>
+      <main id="stage">
+        <canvas id="canvas"></canvas>
+        <div id="banner" hidden></div>
+        <div id="hud">
+          <div class="hud-box" id="hud-status"></div>
+          <div class="hud-box" id="hud-energy"></div>
+          <div class="hud-box" id="hud-records"></div>
+        </div>
+      </main>
+      <aside id="panel"></aside>
+    </div>
+    <div id="json-drawer" hidden>
+      <textarea id="json-text" spellcheck="false"></textarea>
+      <div id="json-bar">
+        <button id="btn-json-apply" class="primary">应用 JSON</button>
+        <button id="btn-json-export">导出</button>
+        <button id="btn-json-import">导入</button>
+        <input type="file" id="json-file" accept=".json" hidden />
+        <span id="json-msg"></span>
+      </div>
+    </div>
+    <script type="module" src="/src/ui/main.ts"></script>
+  </body>
+</html>

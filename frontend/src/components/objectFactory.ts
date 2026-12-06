@@ -51,6 +51,8 @@ export interface BuilderState {
   position: [number, number, number];
   velocity: [number, number, number];
   color: string;
+  /** 创建后是否自动加入图表追踪（ObjectBuilder / 虚影放置共用） */
+  chartTracking: boolean;
   // 自定义
   profile: ProfilePoint[];
   formMode: 'extrude' | 'revolve';

@@ -249,6 +249,16 @@ export interface CurrentSourceComponent extends Component {
 }
 
 /**
+ * 传送带组件：附加在平面轨道（cuboid）上，驱动带面上方的 dynamic 刚体。
+ * 运动方向 = 实体局部 +X 轴（半宽/长度方向），speed 为标量 (m/s)，负值反向。
+ * 驱动加速度受带面摩擦 × 物体摩擦限制（库仑摩擦模型），见 conveyorCalc.ts。
+ */
+export interface ConveyorBeltComponent extends Component {
+  type: 'conveyorBelt';
+  speed: number;                        // 带速 (m/s)，负值 = 局部 −X 方向
+}
+
+/**
  * Entity — ECS 场景图节点 (D-01, ARCHITECTURE.md Pattern 1)
  * 行为由其附加的组件集合决定 (DIF-01)
  */
@@ -269,7 +279,8 @@ export type AnyComponent =
   | TrailComponent
   | VectorComponent
   | ForceFieldComponent
-  | CurrentSourceComponent;
+  | CurrentSourceComponent
+  | ConveyorBeltComponent;
 
 /**
  * updateComponent 的按组件类型分布的补丁类型。

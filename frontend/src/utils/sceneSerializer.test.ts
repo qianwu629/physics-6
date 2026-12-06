@@ -5,7 +5,7 @@ import {
   exportSceneToJSON,
   importJSONToScene,
 } from './sceneSerializer';
-import { createSphereEntity, createSpringEntity, createBoxEntity, createForceFieldEntity, createConvexEntity, createFixedJointEntity, createRevoluteJointEntity, createSphericalJointEntity, createRopeJointEntity, createRodLinkEntity, createArcTrackEntity, createPlaneTrackEntity, createSpliceEntity, attachFaces, resetEntityCounter } from '../ecs/Entity';
+import { createSphereEntity, createSpringEntity, createBoxEntity, createForceFieldEntity, createConvexEntity, createFixedJointEntity, createRevoluteJointEntity, createSphericalJointEntity, createRopeJointEntity, createRodLinkEntity, createArcTrackEntity, createPlaneTrackEntity, createConveyorBeltEntity, createSpliceEntity, attachFaces, resetEntityCounter } from '../ecs/Entity';
 import type { Entity, ConstraintComponent, ForceFieldComponent } from '../ecs/types';
 import type { EnvironmentState, SceneData } from './sceneValidation';
 import type { ImportResult } from './sceneSerializer';
@@ -815,8 +815,31 @@ describe('arc track serialization', () => {
   });
 });
 
-// ── Splice Serialization Tests (P5 轨道拼接) ──
+// ── Conveyor Belt Serialization Tests (传送带) ──
 
+describe('conveyor belt serialization', () => {
+  it('传送带（cuboid + conveyorBelt 组件）导出 → 导入 round-trip 完整还原', () => {
+    resetEntityCounter();
+    const belt = createConveyorBeltEntity(3, 1.5, 0.4, -2.5, '#e9c46a', [0, 2, 0]);
+    const entities = new Map<string, Entity>();
+    entities.set(belt.id, belt);
+
+    const jsonStr = exportSceneToJSON(makeStoreState(entities));
+    const result = importJSONToScene(jsonStr);
+    expect(result.success).toBe(true);
+
+    const restored = result.data!.entities.get(belt.id)!;
+    const col = restored.components.get('collider') as any;
+    expect(col.shape).toBe('cuboid');
+    expect(col.params.halfWidth).toBe(3);
+    const cb = restored.components.get('conveyorBelt') as any;
+    expect(cb).toBeDefined();
+    expect(cb.speed).toBeCloseTo(-2.5, 10);
+    expect(result.warnings.some((w) => w.includes('未知组件类型'))).toBe(false);
+  });
+});
+
+// ── Splice Serialization Tests (P5 轨道拼接) ──
 describe('splice serialization', () => {
   it('splice 约束 round-trip（接缝参数 + 损耗配置）', () => {
     resetEntityCounter();

@@ -196,6 +196,15 @@ function RadialSphere({
     [color],
   );
 
+  // 手动创建的 ShaderMaterial / MeshBasicMaterial 不归 R3F 管理（sphereGeometry 是声明式的，自动释放）
+  useEffect(
+    () => () => {
+      material.dispose();
+      glowMaterial.dispose();
+    },
+    [material, glowMaterial],
+  );
+
   return (
     <group position={position}>
       <mesh material={material}>

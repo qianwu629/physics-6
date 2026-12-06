@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import type { ColliderShape, ColliderParams } from './types';
 import { arcAngles } from './arcGeometry';
+import { channelClearance } from './doubleArcGeometry';
 import { profileCentroid } from './profileGeometry';
 
 export type Vec3Tuple = [number, number, number];
@@ -24,6 +25,12 @@ export interface SpliceFace {
   center: Vec3Tuple;  // 局部坐标
   normal: Vec3Tuple;  // 局部单位法线
   width: number;      // 面宽（接缝检测盒横向尺寸）
+  /**
+   * 运行面基准点（局部坐标）— 一键对齐只读该点。
+   * 定义：物体在轨道上实际接触的表面在拼接面上的代表点：
+   * cuboid 顶面 / 楔形顶边 / 圆弧内弧 / 双弧外壁内接触面。
+   */
+  anchor?: Vec3Tuple;
 }
 
 /** 各轨道类型的拼接面（局部系） */
@@ -32,16 +39,19 @@ export function getSpliceFaces(shape: ColliderShape, params: ColliderParams): Sp
     case 'cuboid': {
       const hw = params.halfWidth ?? 1;
       const hd = params.halfDepth ?? 1;
+      const hh = params.halfHeight ?? 1;
       // 斜面与平面同为 cuboid：四个竖直侧边都可拼（斜面通常只用 ±x 两端，但四边定义一致更通用）
+      // 运行面基准 = 顶面在该侧边上的中点
       return [
-        { faceId: 'left', label: '左端', center: [-hw, 0, 0], normal: [-1, 0, 0], width: hd * 2 },
-        { faceId: 'right', label: '右端', center: [hw, 0, 0], normal: [1, 0, 0], width: hd * 2 },
-        { faceId: 'front', label: '前端', center: [0, 0, hd], normal: [0, 0, 1], width: hw * 2 },
-        { faceId: 'back', label: '后端', center: [0, 0, -hd], normal: [0, 0, -1], width: hw * 2 },
+        { faceId: 'left', label: '左端', center: [-hw, 0, 0], normal: [-1, 0, 0], width: hd * 2, anchor: [-hw, hh, 0] },
+        { faceId: 'right', label: '右端', center: [hw, 0, 0], normal: [1, 0, 0], width: hd * 2, anchor: [hw, hh, 0] },
+        { faceId: 'front', label: '前端', center: [0, 0, hd], normal: [0, 0, 1], width: hw * 2, anchor: [0, hh, hd] },
+        { faceId: 'back', label: '后端', center: [0, 0, -hd], normal: [0, 0, -1], width: hw * 2, anchor: [0, hh, -hd] },
       ];
     }
     case 'arc': {
-      const midR = (params.innerR ?? 3) + (params.thickness ?? 0.5) / 2;
+      const innerR = params.innerR ?? 3;
+      const midR = innerR + (params.thickness ?? 0.5) / 2;
       const [t0, t1] = arcAngles(params.arcAngle ?? 90);
       const w = params.width ?? 2;
       return [
@@ -51,6 +61,8 @@ export function getSpliceFaces(shape: ColliderShape, params: ColliderParams): Sp
           center: [Math.cos(t0) * midR, Math.sin(t0) * midR, 0],
           normal: [Math.cos(t0), Math.sin(t0), 0],
           width: w,
+          // 内弧滑动面
+          anchor: [Math.cos(t0) * innerR, Math.sin(t0) * innerR, 0],
         },
         {
           faceId: 'end-1',
@@ -58,12 +70,17 @@ export function getSpliceFaces(shape: ColliderShape, params: ColliderParams): Sp
           center: [Math.cos(t1) * midR, Math.sin(t1) * midR, 0],
           normal: [Math.cos(t1), Math.sin(t1), 0],
           width: w,
+          anchor: [Math.cos(t1) * innerR, Math.sin(t1) * innerR, 0],
         },
       ];
     }
     case 'doubleArc': {
       // 双弧圆轨道：通道口两端面（通道中径处，法线径向朝外）
-      const midR = (params.innerR ?? 3) + (params.channelGap ?? 0.6) / 2;
+      const innerR = params.innerR ?? 3;
+      const gap = params.channelGap ?? 0.6;
+      const midR = innerR + gap / 2;
+      // 运行面 = 外壁内接触面的名义半径（含通道游隙；碰撞段以弦近似，误差 mm 级）
+      const rOut = innerR + gap + channelClearance(gap);
       const [t0, t1] = arcAngles(params.arcAngle ?? 360);
       const w = params.width ?? 2;
       return [
@@ -73,6 +90,7 @@ export function getSpliceFaces(shape: ColliderShape, params: ColliderParams): Sp
           center: [Math.cos(t0) * midR, Math.sin(t0) * midR, 0],
           normal: [Math.cos(t0), Math.sin(t0), 0],
           width: w,
+          anchor: [Math.cos(t0) * rOut, Math.sin(t0) * rOut, 0],
         },
         {
           faceId: 'end-1',
@@ -80,6 +98,7 @@ export function getSpliceFaces(shape: ColliderShape, params: ColliderParams): Sp
           center: [Math.cos(t1) * midR, Math.sin(t1) * midR, 0],
           normal: [Math.cos(t1), Math.sin(t1), 0],
           width: w,
+          anchor: [Math.cos(t1) * rOut, Math.sin(t1) * rOut, 0],
         },
       ];
     }
@@ -106,7 +125,9 @@ export function getSpliceFaces(shape: ColliderShape, params: ColliderParams): Sp
           nx = -nx;
           ny = -ny;
         }
-        return { faceId, label, center: [cx, cy, 0], normal: [nx, ny, 0], width: thickness };
+        // 运行面基准 = 该拼接边两端点中 y 更大的那个（楔形顶边）
+        const anchor: Vec3Tuple = y0 >= y1 ? [x0, y0, 0] : [x1, y1, 0];
+        return { faceId, label, center: [cx, cy, 0], normal: [nx, ny, 0], width: thickness, anchor };
       };
       return [mk(1, 'thin-end', '薄端'), mk(3, 'thick-end', '厚端')];
     }
@@ -141,7 +162,18 @@ export function getEntryFace(shape: ColliderShape, params: ColliderParams): Spli
   }
 }
 
-/** 世界系拼接面（母版 transform 作用后） */
+/** 局部点 → 世界点（位置 + 欧拉 XYZ 旋转） */
+export function localToWorldPoint(
+  point: Vec3Tuple,
+  position: Vec3Tuple,
+  eulerRotation: Vec3Tuple,
+): Vec3Tuple {
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(...eulerRotation, 'XYZ'));
+  const v = new THREE.Vector3(...point).applyQuaternion(q).add(new THREE.Vector3(...position));
+  return [v.x, v.y, v.z];
+}
+
+/** 世界系拼接面（母版 transform 作用后；anchor 同步变换） */
 export function toWorldFace(
   face: SpliceFace,
   position: Vec3Tuple,
@@ -150,7 +182,12 @@ export function toWorldFace(
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(...eulerRotation, 'XYZ'));
   const c = new THREE.Vector3(...face.center).applyQuaternion(q).add(new THREE.Vector3(...position));
   const n = new THREE.Vector3(...face.normal).applyQuaternion(q).normalize();
-  return { ...face, center: [c.x, c.y, c.z], normal: [n.x, n.y, n.z] };
+  return {
+    ...face,
+    center: [c.x, c.y, c.z],
+    normal: [n.x, n.y, n.z],
+    anchor: face.anchor ? localToWorldPoint(face.anchor, position, eulerRotation) : undefined,
+  };
 }
 
 export interface SplicePose {
@@ -173,8 +210,14 @@ export function computeSplicePose(
 
   let q: THREE.Quaternion;
   if (entryN.dot(targetN) < -0.999) {
-    // 反向：绕竖直轴翻 180°，保证楔形/轨道保持正立（所有拼接面法线均水平）
-    q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    // 反向：按法线所处平面选择翻转轴——
+    // - 水平法线（cuboid/slope 侧边）：绕世界 Y 翻 180°，保持轨道正立；
+    // - XY 平面内法线（arc/doubleArc 端面）：绕世界 Z 翻 180°（绕 Y 会转出 90° 偏差）。
+    const axis =
+      Math.abs(targetN.y) < 1e-6
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(0, 0, 1);
+    q = new THREE.Quaternion().setFromAxisAngle(axis, Math.PI);
   } else {
     q = new THREE.Quaternion().setFromUnitVectors(entryN, targetN);
   }
@@ -187,6 +230,61 @@ export function computeSplicePose(
   return {
     position: [newPos.x, newPos.y, newPos.z],
     rotation: [euler.x, euler.y, euler.z],
+  };
+}
+
+/**
+ * 沿世界 Y 平移拼接位姿（rotation 不变）。
+ * 纯平移不改变朝向/惯量，碰撞、关节、传送带驱动语义均不受影响。
+ */
+export function applyWorldYOffset(pose: SplicePose, dy: number): SplicePose {
+  if (!dy) return pose;
+  return {
+    position: [pose.position[0], pose.position[1] + dy, pose.position[2]],
+    rotation: [...pose.rotation] as Vec3Tuple,
+  };
+}
+
+/**
+ * 一键对齐：计算新轨道需要沿世界 Y 平移多少，才能让两侧「运行面基准点」等高。
+ * 返回 null 表示任一侧缺少 anchor（不支持自动对齐，只能手动调）。
+ */
+export function computeAlignHeightOffset(
+  masterFaceWorld: { anchor?: Vec3Tuple },
+  entryFace: { anchor?: Vec3Tuple },
+  basePose: SplicePose,
+): number | null {
+  if (!masterFaceWorld.anchor || !entryFace.anchor) return null;
+  const entryWorld = localToWorldPoint(entryFace.anchor, basePose.position, basePose.rotation);
+  const dy = masterFaceWorld.anchor[1] - entryWorld[1];
+  return Math.abs(dy) < 1e-6 ? 0 : dy;
+}
+
+export interface SeamBox {
+  center: Vec3Tuple;
+  normal: Vec3Tuple;
+  halfExtents: Vec3Tuple;
+  quaternion: [number, number, number, number];
+}
+
+/**
+ * 高度差 → 接缝检测盒跟随平移并向上/下扩展覆盖范围。
+ * dy = 0 时原样返回，保证既有场景行为逐位一致。
+ */
+export function shiftSeamBoxForOffset(seam: SeamBox, dy: number): SeamBox {
+  if (!dy) return seam;
+  // seam 局部 y 轴不一定等于世界 Y（弧面端面的法线有竖直分量）。
+  // 把世界位移 (0, dy/2, 0) 变换到 seam 局部系，再逐轴扩展，保证世界 Y 覆盖。
+  const q = new THREE.Quaternion(...seam.quaternion);
+  const sepLocal = new THREE.Vector3(0, dy / 2, 0).applyQuaternion(q.invert());
+  return {
+    ...seam,
+    center: [seam.center[0], seam.center[1] + dy / 2, seam.center[2]],
+    halfExtents: [
+      seam.halfExtents[0] + Math.abs(sepLocal.x),
+      seam.halfExtents[1] + Math.abs(sepLocal.y),
+      seam.halfExtents[2] + Math.abs(sepLocal.z),
+    ],
   };
 }
 
@@ -217,7 +315,7 @@ export function pickSpliceFace(
 export function computeSeamBox(
   masterFaceWorld: { center: Vec3Tuple; normal: Vec3Tuple },
   entryFace: SpliceFace,
-): { center: Vec3Tuple; normal: Vec3Tuple; halfExtents: Vec3Tuple; quaternion: [number, number, number, number] } {
+): SeamBox {
   const n = new THREE.Vector3(...masterFaceWorld.normal).normalize();
   // seam 局部 x 轴 = 法线；构造旋转把 +x 对齐到法线
   const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), n);

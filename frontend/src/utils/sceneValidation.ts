@@ -93,6 +93,11 @@ export interface SerializedCurrentSourceComponent {
   direction: [number, number, number];
 }
 
+export interface SerializedConveyorBeltComponent {
+  type: 'conveyorBelt';
+  speed: number;
+}
+
 export type SerializedComponent =
   | SerializedTransformComponent
   | SerializedRigidBodyComponent
@@ -101,7 +106,8 @@ export type SerializedComponent =
   | SerializedMaterialComponent
   | SerializedConstraintComponent
   | SerializedForceFieldComponent
-  | SerializedCurrentSourceComponent;
+  | SerializedCurrentSourceComponent
+  | SerializedConveyorBeltComponent;
 
 export interface SerializedEntity {
   id: string;
@@ -315,6 +321,11 @@ const CurrentSourceSchema = z.object({
   direction: z.tuple([z.number(), z.number(), z.number()]),
 });
 
+const ConveyorBeltSchema = z.object({
+  type: z.literal('conveyorBelt'),
+  speed: z.number().finite(),
+});
+
 const BaseComponentSchema = z.discriminatedUnion('type', [
   TransformSchema,
   RigidBodySchema,
@@ -323,6 +334,7 @@ const BaseComponentSchema = z.discriminatedUnion('type', [
   MaterialSchema,
   ConstraintSchema,
   CurrentSourceSchema,
+  ConveyorBeltSchema,
 ]);
 
 const ForceFieldSchema = z.discriminatedUnion('kind', [
@@ -336,7 +348,7 @@ const ForceFieldSchema = z.discriminatedUnion('kind', [
 const ComponentSchema = z.union([BaseComponentSchema, ForceFieldSchema]);
 
 // Known component type keys for filtering
-const KNOWN_COMPONENT_TYPES = new Set(['transform', 'rigidBody', 'collider', 'velocity', 'material', 'constraint', 'forceField', 'currentSource']);
+const KNOWN_COMPONENT_TYPES = new Set(['transform', 'rigidBody', 'collider', 'velocity', 'material', 'constraint', 'forceField', 'currentSource', 'conveyorBelt']);
 
 // Lenient entity schema used inside SceneSchema (accepts any components)
 const _SceneEntitySchema = z.object({

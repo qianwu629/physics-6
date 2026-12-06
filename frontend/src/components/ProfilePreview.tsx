@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
+import { smoothCreased } from '../ecs/visualGeometry';
 import {
   extrudeProfile,
   revolveProfile,
@@ -30,7 +31,7 @@ function PreviewMesh({ points }: { points: Float32Array }) {
     for (let i = 0; i < points.length; i += 3) {
       vecs.push(new THREE.Vector3(points[i], points[i + 1], points[i + 2]));
     }
-    return new ConvexGeometry(vecs);
+    return smoothCreased(new ConvexGeometry(vecs));
   }, [points]);
 
   useEffect(() => {

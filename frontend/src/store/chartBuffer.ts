@@ -52,13 +52,32 @@ export class ChartDataBuffer {
   ): { time: number; value: number }[] {
     const result: { time: number; value: number }[] = [];
     const start = this.count < MAX_POINTS ? 0 : this.head;
-    for (let i = 0; i < this.count; i++) {
+    const timeAt = (logical: number) =>
+      this.timestamps[(start + logical) % MAX_POINTS];
+
+    // ring 逻辑索引上的时间戳单调非降 → 二分查找窗口 [startTime, endTime]，
+    // 只遍历窗口内点数（避免长时间运行后每帧全量扫描历史点）。
+    let lo = 0;
+    let hi = this.count;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (timeAt(mid) < startTime) lo = mid + 1;
+      else hi = mid;
+    }
+    const from = lo;
+
+    hi = this.count;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (timeAt(mid) <= endTime) lo = mid + 1;
+      else hi = mid;
+    }
+    const to = lo;
+
+    for (let i = from; i < to; i++) {
       const bufIdx = (start + i) % MAX_POINTS;
-      const t = this.timestamps[bufIdx];
-      if (t > endTime) break; // W-08: monotonic, 后续点都越界
-      if (t < startTime) continue; // W-08: 尚未进入窗口
       result.push({
-        time: t,
+        time: this.timestamps[bufIdx],
         value: this.data[bufIdx * METRICS_PER_ENTITY + metricIndex],
       });
     }

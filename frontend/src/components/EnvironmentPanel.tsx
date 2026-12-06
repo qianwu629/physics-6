@@ -1,6 +1,14 @@
 import { useState, useRef } from 'react';
 import { useSimulationStore } from '../store';
 import { useVisualizationStore } from '../store/visualizationStore';
+import { useGraphicsStore, type QualityTier } from '../store/graphicsStore';
+import { Switch } from './ui/switch';
+
+const QUALITY_LABELS: Record<QualityTier, string> = {
+  high: '高',
+  medium: '中',
+  low: '低',
+};
 
 const GRAVITY_PRESETS: { label: string; value: [number, number, number] }[] = [
   { label: '地球', value: [0, -9.81, 0] },
@@ -74,6 +82,12 @@ export default function EnvironmentPanel() {
   // Phase 2: 势能参考高度 (C-04 fix: 唯一来源在 simulationSlice.environment)
   const peReferenceY = useSimulationStore((s) => s.environment.peReferenceY);
   const setPeReferenceY = useSimulationStore((s) => s.setPeReferenceY);
+
+  // 画质分档
+  const tier = useGraphicsStore((s) => s.tier);
+  const auto = useGraphicsStore((s) => s.auto);
+  const setTier = useGraphicsStore((s) => s.setTier);
+  const setAuto = useGraphicsStore((s) => s.setAuto);
 
   // Ticket 1: 迁入 dock — 可见性由 dock 管理，移除 open 门控/Escape/外部点击关闭
   return (
@@ -194,6 +208,52 @@ export default function EnvironmentPanel() {
           disabled={false}
           unit="×"
         />
+      </div>
+
+      <div className="h-px bg-[var(--glass-border)] my-3" />
+
+      {/* 画质分档：低端核显可手动选低档；自动模式仅在 FPS 持续低时降档 */}
+      <div className="mb-2" data-testid="graphics-quality-section">
+        <div className="text-xs font-medium text-[var(--muted-foreground)] mb-2">画质</div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(['high', 'medium', 'low'] as const).map((t) => {
+            const active = tier === t;
+            return (
+              <button
+                key={t}
+                type="button"
+                onClick={() => {
+                  setAuto(false);
+                  setTier(t);
+                }}
+                className="px-2 py-1 rounded-lg text-xs transition-all border"
+                style={{
+                  borderColor: active ? 'var(--holo)' : 'var(--glass-border)',
+                  backgroundColor: active ? 'var(--holo-a15)' : 'transparent',
+                  color: active ? 'var(--holo)' : 'var(--muted-foreground)',
+                }}
+                title={
+                  t === 'high'
+                    ? '完整 IBL/Bloom/清漆材质/2048 阴影（独显或高端核显）'
+                    : t === 'medium'
+                      ? '关闭虹彩、1024 阴影、较低 DPR/Bloom 层级'
+                      : '低 DPR、无 Bloom/IBL/描边、Basic 阴影（Intel 核显推荐）'
+                }
+              >
+                {QUALITY_LABELS[t]}
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex items-center justify-between mt-2">
+          <span
+            className="text-xs text-[var(--muted-foreground)]"
+            title="FPS 持续低于 42 时自动降一档（只降不升）"
+          >
+            低帧率自动降档
+          </span>
+          <Switch checked={auto} onCheckedChange={setAuto} />
+        </div>
       </div>
     </div>
   );

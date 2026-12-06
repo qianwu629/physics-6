@@ -1,9 +1,14 @@
-import { useRef, useMemo, useCallback } from 'react';
+import { useRef, useMemo, useCallback, useEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useSpringJoint } from '@react-three/rapier';
+import { useSimulationStore } from '../store';
 import { useRigidBodyRefRegistry } from './RigidBodyRefContext';
 import type { Entity, SpringConstraintComponent } from '../ecs/types';
+
+/** 弹簧几何重建频率上限（20Hz）与最小位移阈值（米） */
+const SPRING_UPDATE_INTERVAL = 1 / 20;
+const SPRING_MOVE_EPS = 1e-3;
 
 interface SpringRendererProps {
   entity: Entity;
@@ -26,7 +31,8 @@ function generateHelixPoints(
   if (length < 0.001) return [posA.clone(), posB.clone()];
 
   const points: THREE.Vector3[] = [];
-  const totalSegments = coils * 16; // 16 segments per coil
+  // 12 segments/圈足够平滑，同时显著降低每帧重建顶点数
+  const totalSegments = coils * 12;
   dir.normalize();
 
   // Create orthonormal basis perpendicular to direction
@@ -73,6 +79,9 @@ export default function SpringRenderer({ entity, isSelected, onSelect }: SpringR
   const { getRef } = useRigidBodyRefRegistry();
 
   const tubeRef = useRef<THREE.Mesh>(null);
+  const isRunning = useSimulationStore((s) => s.isRunning);
+  const lastUpdateRef = useRef(0);
+  const prevPosRef = useRef({ a: new THREE.Vector3(), b: new THREE.Vector3() });
 
   // Get rigid body refs for the two endpoints
   const bodyARef = getRef(constraintComp.entityAId);
@@ -108,25 +117,48 @@ export default function SpringRenderer({ entity, isSelected, onSelect }: SpringR
     return new THREE.CatmullRomCurve3(initialPoints);
   }, [initialPoints]);
 
-  // ── Per-frame update: regenerate tube geometry ──
-  // 使用 ref 缓存 geometry，避免每帧重建 (WR-05)
+  // 初始几何只创建一次（原先写在 render 里，每次 re-render 都会泄漏一个 TubeGeometry）
+  const initialGeometry = useMemo(
+    () => new THREE.TubeGeometry(initialCurve, 64, 0.03, 6, false),
+    [initialCurve],
+  );
+  useEffect(() => () => initialGeometry.dispose(), [initialGeometry]);
+
+  // ── 限频重建 tube 几何：20Hz + 位移阈值 + 暂停冻结 ──
   const geometryRef = useRef<THREE.TubeGeometry | null>(null);
 
-  useFrame(() => {
+  useFrame((state) => {
     if (!tubeRef.current) return;
+    if (!isRunning) return; // 暂停时几何保持上一帧
+    const now = state.clock.elapsedTime;
+    if (now - lastUpdateRef.current < SPRING_UPDATE_INTERVAL) return;
 
-    let posA = new THREE.Vector3(0, 0, 0);
-    let posB = new THREE.Vector3(0, -params.restLength, 0);
+    const posA = prevPosRef.current.a;
+    const posB = prevPosRef.current.b;
+    let nextA = posA;
+    let nextB = posB;
 
     // Try to get positions from rigid body refs
     if (bodyARef?.current) {
       const t = bodyARef.current.translation();
-      posA.set(t.x, t.y, t.z);
+      nextA = new THREE.Vector3(t.x, t.y, t.z);
+    } else {
+      nextA = new THREE.Vector3(0, 0, 0);
     }
     if (bodyBRef?.current) {
       const t = bodyBRef.current.translation();
-      posB.set(t.x, t.y, t.z);
+      nextB = new THREE.Vector3(t.x, t.y, t.z);
+    } else {
+      nextB = new THREE.Vector3(0, -params.restLength, 0);
     }
+
+    // 位移不足则跳过几何重建
+    if (now > 0 && posA.distanceTo(nextA) < SPRING_MOVE_EPS && posB.distanceTo(nextB) < SPRING_MOVE_EPS) {
+      return;
+    }
+    posA.copy(nextA);
+    posB.copy(nextB);
+    lastUpdateRef.current = now;
 
     const dist = posA.distanceTo(posB);
 
@@ -135,19 +167,19 @@ export default function SpringRenderer({ entity, isSelected, onSelect }: SpringR
 
     const helixPoints = generateHelixPoints(posA, posB, coils, 0.06);
     const curve = new THREE.CatmullRomCurve3(helixPoints);
+    const nextGeo = new THREE.TubeGeometry(
+      curve,
+      Math.min(helixPoints.length * 2, 256),
+      0.03,
+      6,
+      false,
+    );
 
-    // 复用或创建 geometry，减少 GC 压力
-    if (!geometryRef.current) {
-      geometryRef.current = new THREE.TubeGeometry(curve, helixPoints.length * 2, 0.03, 8, false);
-      tubeRef.current.geometry = geometryRef.current;
-    } else {
-      // TubeGeometry 不支持直接更新路径，但可以通过 dispose+重建控制频率
-      // 至少复用同一引用，避免无意义的重复分配
-      geometryRef.current.dispose();
-      geometryRef.current = new THREE.TubeGeometry(curve, helixPoints.length * 2, 0.03, 8, false);
-      tubeRef.current.geometry = geometryRef.current;
-    }
+    geometryRef.current?.dispose();
+    geometryRef.current = nextGeo;
+    tubeRef.current.geometry = nextGeo;
   });
+  useEffect(() => () => geometryRef.current?.dispose(), []);
 
   const handleClick = useCallback(
     (e: any) => {
@@ -158,11 +190,7 @@ export default function SpringRenderer({ entity, isSelected, onSelect }: SpringR
   );
 
   return (
-    <mesh
-      ref={tubeRef}
-      onClick={handleClick}
-      geometry={new THREE.TubeGeometry(initialCurve, 64, 0.03, 8, false)}
-    >
+    <mesh ref={tubeRef} onClick={handleClick} geometry={initialGeometry}>
       <meshStandardMaterial
         color={isSelected ? '#29d3e8' : '#4a5a6a'}
         roughness={0.5}

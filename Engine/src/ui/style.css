@@ -1,0 +1,288 @@
+:root {
+  --bg: #14161b;
+  --bg-panel: #1b1f27;
+  --bg-input: #10131a;
+  --border: #2b3140;
+  --text: #d7dbe2;
+  --text-dim: #8a90a0;
+  --accent: #5ec1ff;
+  --accent-dim: #2a5d80;
+  --warn: #ffb454;
+  --error: #ff6b6b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 顶栏 ---------- */
+#topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.logo {
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+.logo em {
+  color: var(--accent);
+  font-style: normal;
+}
+
+#transport {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+button {
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+button:hover {
+  border-color: var(--accent-dim);
+}
+button.primary {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+}
+button.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  box-shadow: 0 0 6px rgba(94, 193, 255, 0.4);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+select,
+input[type='number'],
+input[type='text'] {
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font: inherit;
+}
+
+.speed select {
+  margin-left: 4px;
+}
+.chk {
+  color: var(--text-dim);
+  user-select: none;
+}
+.chk input {
+  vertical-align: -2px;
+}
+
+/* ---------- 主区三栏 ---------- */
+#app {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+#palette,
+#panel {
+  flex: 0 0 180px;
+  background: var(--bg-panel);
+  padding: 10px;
+  overflow-y: auto;
+}
+#palette {
+  border-right: 1px solid var(--border);
+}
+#panel {
+  flex-basis: 250px;
+  border-left: 1px solid var(--border);
+}
+
+#palette h2,
+#panel h2 {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.tool {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  text-align: left;
+}
+
+.hint {
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+#stage {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+}
+#canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 80%;
+  background: rgba(120, 30, 30, 0.92);
+  border: 1px solid var(--error);
+  border-radius: 6px;
+  padding: 8px 14px;
+  white-space: pre-wrap;
+  z-index: 10;
+}
+
+/* ---------- HUD ---------- */
+#hud {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.hud-box {
+  background: rgba(20, 24, 32, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-width: 130px;
+  font-variant-numeric: tabular-nums;
+}
+.hud-box h3 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+  letter-spacing: 1px;
+}
+.hud-box .row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  white-space: nowrap;
+}
+.hud-box .row span:last-child {
+  color: var(--accent);
+}
+.hud-box .row.warn span:last-child {
+  color: var(--warn);
+}
+
+/* ---------- 参数面板 ---------- */
+.pgroup {
+  margin-bottom: 14px;
+}
+.pgroup h2 {
+  margin: 0 0 6px;
+}
+.prow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.prow label {
+  color: var(--text-dim);
+  flex: 1;
+}
+.prow input,
+.prow select {
+  width: 110px;
+  text-align: right;
+}
+.prow .unit {
+  width: 34px;
+  color: var(--text-dim);
+}
+.danger {
+  width: 100%;
+  margin-top: 6px;
+  border-color: var(--error);
+  color: var(--error);
+}
+
+/* ---------- JSON 抽屉 ---------- */
+#json-drawer {
+  flex: 0 0 220px;
+  display: flex;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+/* id 选择器优先级高于 hidden 的 UA 样式,需显式恢复隐藏 */
+#json-drawer[hidden] {
+  display: none;
+}
+#json-text {
+  flex: 1;
+  background: var(--bg-input);
+  color: var(--text);
+  border: none;
+  resize: none;
+  padding: 8px 10px;
+  font: 12px/1.5 ui-monospace, Consolas, monospace;
+  outline: none;
+}
+#json-bar {
+  flex: 0 0 130px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+}
+#json-msg {
+  color: var(--error);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+#json-msg.ok {
+  color: #6fd18c;
+}

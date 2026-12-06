@@ -31,6 +31,7 @@ import type {
   ForceFieldComponent,
   ForceFieldKind,
   CurrentSourceComponent,
+  ConveyorBeltComponent,
   FaceFriction,
   ComponentPatch,
 } from '../ecs/types';
@@ -247,6 +248,7 @@ export default function PropertyPanel() {
   const vectorComp = selectedEntity?.components.get('vector') as VectorComponent | undefined;
   const forceField = selectedEntity?.components.get('forceField') as ForceFieldComponent | undefined;
   const currentSource = selectedEntity?.components.get('currentSource') as CurrentSourceComponent | undefined;
+  const conveyorBelt = selectedEntity?.components.get('conveyorBelt') as ConveyorBeltComponent | undefined;
 
   const isSpring = constraint?.kind === 'spring';
   const isJoint =
@@ -319,7 +321,8 @@ export default function PropertyPanel() {
   );
 
   // 圆弧/双弧轨道整体旋转（欧拉 XYZ，度 → rad；同斜面倾角的同步机制，形状不变仅整体转）
-  const isArcTrack = collider?.shape === 'arc' || collider?.shape === 'doubleArc';
+  // 传送带同享：带向 = 局部 +X，旋转即改变输送方向
+  const isArcTrack = collider?.shape === 'arc' || collider?.shape === 'doubleArc' || !!conveyorBelt;
   const handleRotationChange = useCallback(
     (index: number, val: number) => {
       if (!selectedEntityId || !transform) return;
@@ -350,6 +353,15 @@ export default function PropertyPanel() {
     (val: number) => {
       if (!selectedEntityId) return;
       updateComponent(selectedEntityId, 'rigidBody', { friction: val });
+    },
+    [selectedEntityId, updateComponent],
+  );
+
+  // 传送带速度（仅含 conveyorBelt 组件的实体显示；负值 = 局部 −X 反向）
+  const handleBeltSpeedChange = useCallback(
+    (val: number) => {
+      if (!selectedEntityId) return;
+      updateComponent(selectedEntityId, 'conveyorBelt', { speed: val });
     },
     [selectedEntityId, updateComponent],
   );
@@ -1306,6 +1318,18 @@ export default function PropertyPanel() {
                       step={0.01}
                       disabled={disabled}
                       onChange={handleFrictionChange}
+                    />
+                  )}
+                  {conveyorBelt && (
+                    <PhysicsField
+                      label="传送带速度"
+                      value={conveyorBelt.speed}
+                      unit="m/s"
+                      min={-20}
+                      max={20}
+                      step={0.1}
+                      disabled={disabled}
+                      onChange={handleBeltSpeedChange}
                     />
                   )}
                   <PhysicsField

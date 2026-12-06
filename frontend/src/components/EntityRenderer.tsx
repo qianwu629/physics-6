@@ -1,23 +1,71 @@
-import { useRef, useMemo, useCallback, useEffect } from 'react';
+import { useRef, useMemo, useCallback, useEffect, useState, memo } from 'react';
 import { RigidBody, BallCollider, CuboidCollider, CylinderCollider, ConvexHullCollider } from '@react-three/rapier';
 import { CoefficientCombineRule } from '@dimforge/rapier3d-compat';
 import { Outlines } from '@react-three/drei';
 import { Vector3, Shape } from 'three';
+import type { BufferGeometry, Color } from 'three';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
 import { ExtrudeGeometry } from 'three';
+import { HOLO_HDR, IDLE_EMISSIVE, HOVER_EMISSIVE, OUTLINE_THICKNESS, OUTLINE_OPACITY } from './visualTheme';
+import { smoothCreased } from '../ecs/visualGeometry';
 import { useSimulationStore } from '../store';
+import { useVisualizationStore } from '../store/visualizationStore';
+import { useGraphicsStore, QUALITY_PRESETS, type QualityPreset } from '../store/graphicsStore';
 import { useRigidBodyRefRegistry } from './RigidBodyRefContext';
 import { setContactForce } from './contactForceStore';
+import ConveyorBeltVisual from './ConveyorBeltVisual';
 import { computeFaceColliders, computeHullPoints } from '../ecs/faceGeometry';
 import { arcSectorOutline } from '../ecs/arcGeometry';
 import { doubleArcBandOutlines } from '../ecs/doubleArcGeometry';
 import type { Entity } from '../ecs/types';
-import type { TransformComponent, RigidBodyComponent, ColliderComponent, VelocityComponent, MaterialComponent } from '../ecs/types';
+import type { TransformComponent, RigidBodyComponent, ColliderComponent, VelocityComponent, MaterialComponent, ConveyorBeltComponent } from '../ecs/types';
 
 interface EntityRendererProps {
   entity: Entity;
   isSelected: boolean;
   onSelect: (id: string) => void;
+}
+
+/**
+ * EntitySurfaceMaterial — 实体共用的 Sci-fi Lab 表面材质
+ *
+ * meshPhysicalMaterial 在 standard 基础上加清漆与虹彩：配合场景 IBL，
+ * 让金属/粗糙度真正产生高光层次，而不是一片漫反射色块。
+ * glow 由选中/hover 状态驱动；选中态只轻微提亮本体，辉光交给 HDR 描边，
+ * 避免整个物体被 Bloom 刷成死白、丢失形体。
+ */
+function EntitySurfaceMaterial({
+  material,
+  glow,
+  surface,
+}: {
+  material: MaterialComponent;
+  glow: { emissive: string | Color; emissiveIntensity: number };
+  surface: QualityPreset['surface'];
+}) {
+  // 低档用 Standard，省掉 clearcoat 的第二套 BRDF 与 iridescence 的薄膜干涉 ALU
+  if (!surface.physical) {
+    return (
+      <meshStandardMaterial
+        color={material.color}
+        roughness={material.roughness}
+        metalness={material.metalness}
+        {...glow}
+      />
+    );
+  }
+  return (
+    <meshPhysicalMaterial
+      color={material.color}
+      roughness={material.roughness}
+      metalness={material.metalness}
+      clearcoat={surface.clearcoat}
+      clearcoatRoughness={0.25}
+      iridescence={surface.iridescence}
+      iridescenceIOR={1.3}
+      {...glow}
+    />
+  );
 }
 
 /**
@@ -32,9 +80,14 @@ interface EntityRendererProps {
  *  2. e.stopPropagation() prevents event bubbling to onPointerMissed.
  *  3. Outlines renders conditionally when isSelected is true.
  */
-export default function EntityRenderer({ entity, isSelected, onSelect }: EntityRendererProps) {
+function EntityRenderer({ entity, isSelected, onSelect }: EntityRendererProps) {
   const rigidBodyRef = useRef<any>(null);
   const { register, unregister } = useRigidBodyRefRegistry();
+  const [hovered, setHovered] = useState(false);
+  const quality = QUALITY_PRESETS[useGraphicsStore((s) => s.tier)];
+  // 接触力事件会强制 collider 开启 CONTACT_FORCE_EVENTS（120Hz 逐接触计算）；
+  // 只有需要显示力矢量时才挂载。
+  const showForceVectors = useVisualizationStore((s) => s.showForceVectors);
 
   // 注册/注销 RigidBody ref 以供 SpringRenderer 使用
   useEffect(() => {
@@ -52,6 +105,7 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
   const collider = entity.components.get('collider') as ColliderComponent | undefined;
   const velocity = entity.components.get('velocity') as VelocityComponent | undefined;
   const material = entity.components.get('material') as MaterialComponent | undefined;
+  const conveyorBelt = entity.components.get('conveyorBelt') as ConveyorBeltComponent | undefined;
 
   // ── Phase 5: Rapier 运行时属性同步 (REN-03 / Pitfall 5 闭环) ──
   // 根因：@react-three/rapier 把 mass/restitution/friction/damping 视为初始化 props；
@@ -102,7 +156,8 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
     collider?.faces,
     collider?.shape,
     collider?.params,
-    restitutionScale,
+    // restitutionScale 不放入依赖：运行时由上方 imperative useEffect 的 setRestitution 同步，
+    // 避免拖动弹性滑杆时销毁并重建整棵 collider（doubleArc 可达 192 个凸包）。
     drag,
   ]);
 
@@ -183,6 +238,47 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
   }, [collider.shape, collider.params, collider.faces, rigidBody?.friction, rigidBody?.restitution, restitutionScale]);
 
   // ── Visual Geometry (ECS ColliderComponent → Three.js geometry) ──
+  // 自定义几何（凸形/圆弧）由参数派生，手动创建 → 手动 dispose（R3F 不释放 <primitive>）。
+  const customGeometry = useMemo<BufferGeometry | null>(() => {
+    if (collider.shape === 'convexProfile') {
+      // 与 ConvexHullCollider 同一份顶点集（挤出/车削按 mode 派生）— 视觉/碰撞严格一致
+      const raw = computeHullPoints('convexProfile', collider.params);
+      const points: Vector3[] = [];
+      for (let i = 0; i < raw.length; i += 3) {
+        points.push(new Vector3(raw[i], raw[i + 1], raw[i + 2]));
+      }
+      return smoothCreased(new ConvexGeometry(points));
+    }
+    if (collider.shape === 'arc') {
+      // 圆弧轨道视觉：完整扇区 ExtrudeGeometry（视觉分段加密，碰撞仍为楔块近似）
+      const arcAngle = collider.params.arcAngle ?? 90;
+      const outline = arcSectorOutline(
+        {
+          innerR: collider.params.innerR ?? 3,
+          thickness: collider.params.thickness ?? 0.5,
+          arcAngleDeg: arcAngle,
+          width: collider.params.width ?? 2,
+        },
+        Math.max(48, Math.ceil(arcAngle / 2)), // ≤ 2° / 面
+      );
+      const shape = new Shape();
+      shape.moveTo(outline[0][0], outline[0][1]);
+      for (let i = 1; i < outline.length; i++) {
+        shape.lineTo(outline[i][0], outline[i][1]);
+      }
+      const geo = new ExtrudeGeometry(shape, {
+        depth: collider.params.width ?? 2,
+        bevelEnabled: false,
+      });
+      geo.translate(0, 0, -(collider.params.width ?? 2) / 2);
+      return smoothCreased(geo);
+    }
+    return null;
+  }, [collider.shape, collider.params]);
+
+  useEffect(() => () => customGeometry?.dispose(), [customGeometry]);
+
+  // primitive 形状：声明式几何由 R3F 自动管理生命周期
   const renderGeometry = useMemo(() => {
     switch (collider.shape) {
       case 'sphere':
@@ -208,43 +304,13 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
             ]}
           />
         );
-      case 'convexProfile': {
-        // 与 ConvexHullCollider 同一份顶点集（挤出/车削按 mode 派生）— 视觉/碰撞严格一致
-        const raw = computeHullPoints('convexProfile', collider.params);
-        const points: Vector3[] = [];
-        for (let i = 0; i < raw.length; i += 3) {
-          points.push(new Vector3(raw[i], raw[i + 1], raw[i + 2]));
-        }
-        // eslint-disable-next-line react/no-unstable-nested-components -- primitive 几何对象随 params 重建
-        return <primitive object={new ConvexGeometry(points)} attach="geometry" />;
-      }
-      case 'arc': {
-        // 圆弧轨道视觉：完整扇区 ExtrudeGeometry（凹面光滑显示；碰撞为楔块近似）
-        const outline = arcSectorOutline({
-          innerR: collider.params.innerR ?? 3,
-          thickness: collider.params.thickness ?? 0.5,
-          arcAngleDeg: collider.params.arcAngle ?? 90,
-          width: collider.params.width ?? 2,
-        });
-        const shape = new Shape();
-        shape.moveTo(outline[0][0], outline[0][1]);
-        for (let i = 1; i < outline.length; i++) {
-          shape.lineTo(outline[i][0], outline[i][1]);
-        }
-        const geo = new ExtrudeGeometry(shape, {
-          depth: collider.params.width ?? 2,
-          bevelEnabled: false,
-        });
-        geo.translate(0, 0, -(collider.params.width ?? 2) / 2);
-        // eslint-disable-next-line react/no-unstable-nested-components -- primitive 几何对象随 params 重建
-        return <primitive object={geo} attach="geometry" />;
-      }
       default:
         return <sphereGeometry args={[1.0, 32, 32]} />;
     }
   }, [collider.shape, collider.params]);
 
   // ── 双弧圆轨道视觉几何：内/外两条环带 ExtrudeGeometry（与碰撞楔块同参数派生）──
+  // 视觉分段 ≥96（纯视觉：不影响 computeDoubleArcWedges 的碰撞分段）。
   const doubleArcGeometries = useMemo(() => {
     if (collider.shape !== 'doubleArc') return null;
     const p = collider.params;
@@ -255,7 +321,7 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
       thickness: p.thickness ?? 0.5,
       arcAngleDeg: p.arcAngle ?? 360,
       width: w,
-      segments: p.segments,
+      segments: Math.max(96, p.segments ?? 48),
     });
     const mk = (outline: [number, number][]) => {
       const shape = new Shape();
@@ -263,10 +329,18 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
       for (let i = 1; i < outline.length; i++) shape.lineTo(outline[i][0], outline[i][1]);
       const geo = new ExtrudeGeometry(shape, { depth: w, bevelEnabled: false });
       geo.translate(0, 0, -w / 2);
-      return geo;
+      return smoothCreased(geo);
     };
     return { inner: mk(inner), outer: mk(outer) };
   }, [collider.shape, collider.params]);
+
+  useEffect(
+    () => () => {
+      doubleArcGeometries?.inner.dispose();
+      doubleArcGeometries?.outer.dispose();
+    },
+    [doubleArcGeometries],
+  );
 
   // ── Click Handler ──
   const handleClick = useCallback(
@@ -277,8 +351,46 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
     [entity.id, onSelect],
   );
 
-  // ── Outlines opacity (static; pulse animation via CSS/framer for future enhancement) ──
-  const pulseOpacity = useMemo(() => 0.8, []);
+  // ── Hover 反馈：轻微提亮 + pointer 光标（放置模式下不抢光标） ──
+  const handlePointerOver = useCallback((e: any) => {
+    e.stopPropagation();
+    setHovered(true);
+    if (!useSimulationStore.getState().placement) document.body.style.cursor = 'pointer';
+  }, []);
+  const handlePointerOut = useCallback(() => {
+    setHovered(false);
+    if (document.body.style.cursor === 'pointer') document.body.style.cursor = '';
+  }, []);
+  useEffect(
+    () => () => {
+      if (document.body.style.cursor === 'pointer') document.body.style.cursor = '';
+    },
+    [],
+  );
+
+  // ── 接触力回调：稳定引用，避免每次 render 击穿 RigidBody 的 memo/事件重订阅 ──
+  const handleContactForce = useCallback(
+    (payload: any) => {
+      setContactForce(
+        entity.id,
+        new Vector3(payload.totalForce.x, payload.totalForce.y, payload.totalForce.z),
+      );
+    },
+    [entity.id],
+  );
+
+  // ── 三级视觉层次：常态保留明暗 / hover 提亮 / 选中轻微提亮 + HDR 描边辉光 ──
+  // 低档不画 Outlines 时，提高选中自发光作为替代的选中反馈
+  const glowProps = {
+    emissive: material.color,
+    emissiveIntensity: isSelected
+      ? quality.outlines
+        ? 0.5
+        : 0.65
+      : hovered
+        ? HOVER_EMISSIVE
+        : IDLE_EMISSIVE,
+  };
 
   return (
     <RigidBody
@@ -294,13 +406,8 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
       linearVelocity={velocity?.linearVelocity ?? [0, 0, 0]}
       angularVelocity={velocity?.angularVelocity ?? [0, 0, 0]}
       colliders={false} // Manual Collider management — no auto-generation
-      onContactForce={(payload) => {
-        setContactForce(entity.id, new Vector3(
-          payload.totalForce.x,
-          payload.totalForce.y,
-          payload.totalForce.z
-        ));
-      }}
+      // 仅在显示力矢量时启用接触力事件（否则 Rapier 每步为所有接触计算 totalForce）
+      onContactForce={showForceVectors ? handleContactForce : undefined}
     >
       {/* Collider — determines physics behavior */}
       {renderCollider}
@@ -309,24 +416,33 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
       {/* userData.entityId：虚影放置 raycast 过滤用（F3） */}
       {collider.shape === 'doubleArc' && doubleArcGeometries ? (
         // 双弧圆轨道：内/外两条环带各一个 mesh（同一材质），点击任一即选中
-        <group onClick={handleClick}>
+        <group onClick={handleClick} onPointerOver={handlePointerOver} onPointerOut={handlePointerOut}>
           <mesh castShadow receiveShadow geometry={doubleArcGeometries.inner} userData={{ entityId: entity.id }}>
-            <meshStandardMaterial
-              color={material.color}
-              roughness={material.roughness}
-              metalness={material.metalness}
-              emissive={material.color}
-              emissiveIntensity={isSelected ? 0.8 : 0.35}
-            />
+            <EntitySurfaceMaterial material={material} glow={glowProps} surface={quality.surface} />
+            {/* 描边必须挂在持有 geometry 的 mesh 下（drei Outlines 只识别 parent.geometry） */}
+            {isSelected && quality.outlines && (
+              <Outlines
+                thickness={OUTLINE_THICKNESS}
+                color={HOLO_HDR}
+                screenspace={false}
+                transparent
+                opacity={OUTLINE_OPACITY}
+                angle={Math.PI}
+              />
+            )}
           </mesh>
           <mesh castShadow receiveShadow geometry={doubleArcGeometries.outer} userData={{ entityId: entity.id }}>
-            <meshStandardMaterial
-              color={material.color}
-              roughness={material.roughness}
-              metalness={material.metalness}
-              emissive={material.color}
-              emissiveIntensity={isSelected ? 0.8 : 0.35}
-            />
+            <EntitySurfaceMaterial material={material} glow={glowProps} surface={quality.surface} />
+            {isSelected && quality.outlines && (
+              <Outlines
+                thickness={OUTLINE_THICKNESS}
+                color={HOLO_HDR}
+                screenspace={false}
+                transparent
+                opacity={OUTLINE_OPACITY}
+                angle={Math.PI}
+              />
+            )}
           </mesh>
         </group>
       ) : (
@@ -334,29 +450,46 @@ export default function EntityRenderer({ entity, isSelected, onSelect }: EntityR
           castShadow
           receiveShadow
           onClick={handleClick}
+          onPointerOver={handlePointerOver}
+          onPointerOut={handlePointerOut}
           userData={{ entityId: entity.id }}
+          {...(customGeometry ? { geometry: customGeometry } : {})}
         >
-          {renderGeometry}
-          <meshStandardMaterial
-            color={material.color}
-            roughness={material.roughness}
-            metalness={material.metalness}
-            emissive={material.color}        // Sci-fi Lab: 全息质感（HDR 亮度供 bloom 拾取）
-            emissiveIntensity={isSelected ? 0.8 : 0.35}
-          />
+          {!customGeometry && renderGeometry}
+          <EntitySurfaceMaterial material={material} glow={glowProps} surface={quality.surface} />
+          {/* Selection highlight outline — D-07, UI-SPEC Panel 4 */}
+          {isSelected && quality.outlines && (
+            <Outlines
+              thickness={OUTLINE_THICKNESS}
+              color={HOLO_HDR}        // Sci-fi Lab 全息青（HDR，供 Bloom 拾取边缘光）
+              screenspace={false}     // World-space line width (consistent thickness)
+              transparent
+              opacity={OUTLINE_OPACITY}
+              angle={Math.PI}         // Full-angle edge detection
+            />
+          )}
         </mesh>
       )}
 
-      {/* Selection highlight outline — D-07, UI-SPEC Panel 4 */}
-      {isSelected && (
-        <Outlines
-          thickness={0.05}
-          color="#29d3e8"       // Sci-fi Lab 全息青
-          screenspace={false}   // World-space line width (consistent thickness)
-          opacity={pulseOpacity}
-          angle={Math.PI}       // Full-angle edge detection
+      {/* 传送带运动方向可视化（含 conveyorBelt 组件时；随 RigidBody 位姿跟随） */}
+      {conveyorBelt && collider?.shape === 'cuboid' && (
+        <ConveyorBeltVisual
+          speed={conveyorBelt.speed}
+          halfWidth={collider.params.halfWidth ?? 1}
+          halfDepth={collider.params.halfDepth ?? 1}
+          halfHeight={collider.params.halfHeight ?? 0.15}
+          color={material.color}
+          onClick={handleClick}
+          onPointerOver={handlePointerOver}
+          onPointerOut={handlePointerOut}
         />
       )}
     </RigidBody>
   );
 }
+
+// entity 在编辑时只替换被修改的那一个，其余实体引用不变 → 父级 re-render 可跳过未变实体
+export default memo(
+  EntityRenderer,
+  (a, b) => a.entity === b.entity && a.isSelected === b.isSelected && a.onSelect === b.onSelect,
+);

@@ -15,6 +15,7 @@ import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
 import { useSimulationStore } from '../store';
+import { useChartDataStore } from '../store/chartDataStore';
 import { deriveColliderShape, buildEntityFromState } from './objectFactory';
 import {
   boundsCorners,
@@ -24,6 +25,7 @@ import {
   type Vec3Tuple,
 } from '../ecs/placementCalc';
 import { computeHullPoints } from '../ecs/faceGeometry';
+import { smoothCreased } from '../ecs/visualGeometry';
 
 /** 命中对象是否属于某个实体（向上遍历找 userData.entityId） */
 function hasEntityAncestor(obj: THREE.Object3D | null): boolean {
@@ -61,7 +63,7 @@ export default function PlacementGhost() {
     for (let i = 0; i < raw.length; i += 3) {
       vecs.push(new THREE.Vector3(raw[i], raw[i + 1], raw[i + 2]));
     }
-    return new ConvexGeometry(vecs);
+    return smoothCreased(new ConvexGeometry(vecs));
   }, [placement, shape, params]);
 
   useEffect(() => () => customGeometry?.dispose(), [customGeometry]);
@@ -123,6 +125,8 @@ export default function PlacementGhost() {
       const pos = ghostPosition(point, normal, corners, wheelRef.current);
       const entity = buildEntityFromState(placement.state, placement.faceOverrides, pos);
       if (addEntity(entity)) {
+        // 创建时勾选图表追踪 → 落位成功即加入（幂等）
+        if (placement.state.chartTracking) useChartDataStore.getState().trackEntity(entity.id);
         cancelPlacement();
       }
     };

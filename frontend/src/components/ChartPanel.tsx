@@ -26,14 +26,20 @@ export function ChartPanel({ open }: ChartPanelProps) {
   const setLayoutMode = useChartDataStore((s) => s.setLayoutMode);
   const trackedEntityIds = useChartDataStore((s) => s.trackedEntityIds);
 
-  // rAF loop: drives chart visual refresh at display refresh rate
+  // rAF loop: drives chart visual refresh — 节流到 ~15Hz（图表不需要 60Hz 重绘）
   // Sampling is handled by ChartSampler.useFrame sharing R3F's rAF
-  // This rAF only calls lightweight-charts update() for viewport rendering
   useEffect(() => {
     if (!open) return;
     let rafId: number;
-    const tick = () => {
-      chartCanvasRef.current?.refreshAll();
+    let last = 0;
+    const tick = (t: number) => {
+      if (t - last >= 66) {
+        last = t;
+        // 无追踪实体时不刷新（默认打开图表面板的情况下也几乎零成本）
+        if (useChartDataStore.getState().trackedEntityIds.size > 0) {
+          chartCanvasRef.current?.refreshAll();
+        }
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);

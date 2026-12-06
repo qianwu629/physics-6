@@ -24,9 +24,12 @@ import {
 } from './ui/dialog';
 import { Button } from './ui/button';
 import { Slider } from './ui/slider';
+import { Switch } from './ui/switch';
+import { useChartDataStore } from '../store/chartDataStore';
 import { useSimulationStore } from '../store';
 import { computeHullPoints, getShapeFaces, type FaceDefinition } from '../ecs/faceGeometry';
 import { pickFace } from '../ecs/pickFace';
+import { smoothCreased } from '../ecs/visualGeometry';
 import type { ProfilePoint } from '../ecs/profileGeometry';
 import type { ColliderShape, ColliderParams } from '../ecs/types';
 import { listProfiles, deleteProfile, type ProfileLibraryEntry } from '../store/profileLibrary';
@@ -56,6 +59,7 @@ const DEFAULT_STATE: BuilderState = {
   position: [0, 5, 0],
   velocity: [0, 0, 0],
   color: '#f4a261',
+  chartTracking: false,
   profile: [],
   formMode: 'extrude',
   thickness: 1,
@@ -90,7 +94,7 @@ function BuilderPreviewMesh({ state, shape, params, onPickFace }: PreviewMeshPro
     for (let i = 0; i < raw.length; i += 3) {
       vecs.push(new THREE.Vector3(raw[i], raw[i + 1], raw[i + 2]));
     }
-    return new ConvexGeometry(vecs);
+    return smoothCreased(new ConvexGeometry(vecs));
   }, [shape, params, state]);
 
   useEffect(() => {
@@ -209,6 +213,8 @@ export default function ObjectBuilder() {
       setError('场景已达到最大实体数量 (50 个)');
       return;
     }
+    // 创建时勾选图表追踪 → 立即加入（幂等）
+    if (state.chartTracking) useChartDataStore.getState().trackEntity(entity.id);
     closeBuilder();
   }, [state, validity, faceOverrides, addEntity, closeBuilder]);
 
@@ -464,6 +470,17 @@ export default function ObjectBuilder() {
             {state.source === 'wire' && (
               <Vec3Field label="位置 (m)" value={state.position} onChange={(v) => patch('position', v)} />
             )}
+
+            <div className="flex items-center justify-between pt-1">
+              <span
+                className="text-xs"
+                style={{ color: 'var(--muted-foreground)' }}
+                title="创建后自动加入实时物理量图表（位置/速度/加速度/能量/动量）"
+              >
+                创建后加入图表追踪
+              </span>
+              <Switch checked={state.chartTracking} onCheckedChange={(v) => patch('chartTracking', v)} />
+            </div>
 
             <div className="text-xs font-semibold text-[var(--muted-foreground)] uppercase tracking-wider pt-1">颜色</div>
             <div className="flex flex-wrap gap-1.5">

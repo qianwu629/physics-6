@@ -10,6 +10,8 @@ export interface ChartConfigState {
   layoutMode: LayoutMode;
 
   toggleTracking: (id: string) => void;
+  /** 幂等加入追踪（创建物体时勾选「图表追踪」用；已追踪则不重复） */
+  trackEntity: (id: string) => void;
   setTimeWindow: (w: TimeWindow) => void;
   setLayoutMode: (m: LayoutMode) => void;
   /** C-05 fix: 删除实体时调用,从追踪集合中移除其 id */
@@ -31,6 +33,13 @@ export const useChartDataStore = create<ChartConfigState>()((set) => ({
       const next = new Set(s.trackedEntityIds);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return { trackedEntityIds: next };
+    }),
+  trackEntity: (id) =>
+    set((s) => {
+      if (s.trackedEntityIds.has(id)) return s;
+      const next = new Set(s.trackedEntityIds);
+      next.add(id);
       return { trackedEntityIds: next };
     }),
   setTimeWindow: (w) => set({ timeWindow: w }),
